@@ -1,5 +1,6 @@
 import { pluginVersion } from './metadata.js';
-import { accountId, identity, UserIdentities } from './identity.js';
+import { accountId, identity, UserIdentities, isMaster } from './identity.js';
+import { hostMasterQQ } from './host-masters.js';
 import { AdapterError, logFailure, safeError } from './errors.js';
 import { makeForwardMsg } from './forward.js';
 import { validOpenid } from './config.js';
@@ -26,12 +27,13 @@ export function contact(info, sendMsg = () => { throw new AdapterError('PASSIVE_
 }
 
 export class AccountRegistry {
-  constructor(host, config, { now = Date.now, logger = globalThis.logger, timers = globalThis, segment = globalThis.segment, sleep } = {}) {
+  constructor(host, config, { now = Date.now, logger = globalThis.logger, timers = globalThis, segment = globalThis.segment, sleep, getMasterQQ = hostMasterQQ } = {}) {
     if (!host || typeof host.emit !== 'function' || Array.isArray(host.uin)) throw new AdapterError('HOST_UNSUPPORTED');
     this.host = host;
     this.config = config;
     this.id = accountId(config.appId);
-    this.identities = new UserIdentities(config.appId, config.userIdMappings);
+    this.identities = new UserIdentities(config.appId, { ...config.userIdMappings, ...config.masterUserMappings });
+    this.getMasterQQ = getMasterQQ;
     this.online = false;
     Object.assign(this, { now, logger, timers });
     this.abort = new AbortController();
@@ -92,6 +94,7 @@ export class AccountRegistry {
     return id.slice(prefix.length);
   }
   userId(kind, openid) { return this.identities.userId(kind, openid); }
+  isMaster(scope, openid) { return isMaster(this.config, scope, openid, this.getMasterQQ()); }
   group(target) { return new GroupOperations(this, target); }
   currentContext() { const current = eventContext.getStore(); return current?.registry === this ? current : null; }
   observeGroupState(target, data) {

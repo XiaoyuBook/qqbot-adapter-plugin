@@ -5,10 +5,12 @@ import { GatewayTransport } from './transport.js';
 import { EventDeduplicator, EventMapper } from './events.js';
 import { AdapterError, logFailure } from './errors.js';
 import { captureIncomingCard } from './card-capture.js';
+import { MasterBindings } from './master-bindings.js';
+import { loadHostMasters, hostMasterQQ } from './host-masters.js';
 
 export class AdapterController {
-  constructor({ store = new ConfigStore(), host = globalThis.Bot, logger = globalThis.logger, apiFactory = options => new OfficialApi(options), transportFactory = options => new GatewayTransport(options) } = {}) {
-    Object.assign(this, { store, host, logger, apiFactory, transportFactory });
+  constructor({ store = new ConfigStore(), host = globalThis.Bot, logger = globalThis.logger, apiFactory = options => new OfficialApi(options), transportFactory = options => new GatewayTransport(options), getMasterQQ = hostMasterQQ } = {}) {
+    Object.assign(this, { store, host, logger, apiFactory, transportFactory, getMasterQQ });
     this.active = null;
     this.queue = Promise.resolve();
     this.dedup = new Map();
@@ -50,7 +52,7 @@ export class AdapterController {
   async #start() {
     const { config, appSecret } = await this.store.read();
     if (!config.enabled) { this.status = { state: 'disabled' }; return; }
-    const registry = new AccountRegistry(this.host, config, { logger: this.logger });
+    const registry = new AccountRegistry(this.host, config, { logger: this.logger, getMasterQQ: this.getMasterQQ });
     let api;
     try {
       registry.register();
@@ -83,11 +85,12 @@ export class AdapterController {
 
 const runtimeKey = Symbol.for('qqbot-adapter-plugin.runtime.v1');
 export function runtime() {
-  if (!globalThis[runtimeKey]) globalThis[runtimeKey] = { store: new ConfigStore(), controller: null, shutdown: false };
+  if (!globalThis[runtimeKey]) globalThis[runtimeKey] = { store: new ConfigStore(), controller: null, shutdown: false, bindings: new MasterBindings(), getMasterQQ: hostMasterQQ };
   return globalThis[runtimeKey];
 }
 export async function startRuntime() {
   const state = runtime();
+  await loadHostMasters();
   if (!state.controller) state.controller = new AdapterController({ store: state.store });
   try { await state.controller.start(); }
   catch (error) { logFailure(globalThis.logger, 'startup', error); }

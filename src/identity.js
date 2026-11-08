@@ -37,16 +37,20 @@ export class UserIdentities {
   }
 }
 
-export function isMaster(config, scope, openid) {
-  return (scope === 'group' ? config.masterGroupOpenids : config.masterC2COpenids).includes(openid);
+export function isMaster(config, scope, openid, masters = []) {
+  if (!['group', 'c2c'].includes(scope) || !validOpenid(openid)) return false;
+  if ((scope === 'group' ? config.masterGroupOpenids : config.masterC2COpenids).includes(openid)) return true;
+  const principal = identity(config.appId, scope === 'group' ? 'group-user' : 'c2c-user', openid);
+  const qq = config.masterUserMappings?.[principal];
+  return typeof qq === 'string' && Array.isArray(masters) && masters.some(value => String(value) === qq);
 }
 
 export function fixMaster(event, authorized) {
   Object.defineProperty(event, 'isMaster', {
     enumerable: true,
     configurable: false,
-    get: () => authorized,
-    // Miao's dealMsg may assign true from masterQQ. Only local OpenID grants count.
+    get: () => typeof authorized === 'function' ? authorized() : authorized,
+    // Evaluate verified grants, ignoring arbitrary assignments to event.user_id/isMaster.
     set: () => {}
   });
 }

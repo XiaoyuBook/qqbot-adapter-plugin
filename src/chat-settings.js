@@ -16,11 +16,11 @@ export const chatSettings = Object.freeze([
   { key: 'maxMediaBytes', group: '资源限制', name: '媒体上限', description: '本地语音、视频、文件大小上限', unit: 'MiB', min: 1, max: 200, factor: MiB, note: '本地语音、视频、文件上限，平台仍可能另有限制。' }
 ].map(item => Object.freeze(item)));
 
-export function canManageSettings(event, config) {
+export function canManageSettings(event, config, masters = []) {
   if (event?.isMaster !== true) return false;
   if (event.adapter === 'QQBot' || event.qqbot) {
     const q = event.qqbot;
-    return event.adapter === 'QQBot' && q?.appId === config.appId && ['group', 'c2c'].includes(q.scope) && isMaster(config, q.scope, q.userOpenid);
+    return event.adapter === 'QQBot' && q?.appId === config.appId && ['group', 'c2c'].includes(q.scope) && isMaster(config, q.scope, q.userOpenid, masters);
   }
   return true;
 }
@@ -100,6 +100,7 @@ export function helpPanel() {
     sections: [
       { title: '查看与查询', permission: '帮助公开 · 设置仅主人', items: [
         { command: '#QQBot帮助', description: '查看这份命令菜单', usage: '所有人可用' },
+        { command: '#QQBot绑定主人', description: '发起身份关联，前往锅巴选择已有主人确认', usage: '申请 10 分钟有效' },
         { command: '#QQBot设置', description: '查看当前开关、参数与连接状态', usage: '仅主人' },
         { command: '#QQBot设置免艾特', description: '查询单项当前值与修改方法', usage: '仅主人 · 可替换为下方任一项目' },
         { command: '#QQBot设置请求超时', description: '查询参数当前值、默认值与范围', usage: '仅主人 · 项目名后留空即可查询' }

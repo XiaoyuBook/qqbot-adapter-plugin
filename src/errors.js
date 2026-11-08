@@ -1,4 +1,7 @@
 const messages = Object.freeze({
+  BINDING_INVALID: '绑定申请无效或已过期，或所选 QQ 已不在云崽主人名单中。请重新发送 #QQBot绑定主人，刷新锅巴后确认。',
+  BINDING_CONFLICT: '此身份或主人 QQ 已有其他关联，请先核实并撤销冲突的关联，再重新绑定。',
+  BINDING_BUSY: '待确认绑定申请较多，请稍后再试。',
   CONFIG_INVALID: '配置无效，请检查本地配置格式与字段范围。',
   CONFIG_PRIVATE: '私有配置不可安全读取或写入，请检查目录、文件类型及访问权限。',
   SECRET_REQUIRED: '启用前须安全配置 AppID 和 AppSecret；切换 AppID 时须重新写入密钥。',

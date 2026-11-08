@@ -87,7 +87,7 @@ export async function harness(t, { cfgPatch = {}, adapterConfig = {}, userFactor
     const module = await get(`lib/events/${type}.js`); await module.evaluate();
     const listener = new module.namespace.default(); bot.on(type, event => listener.execute(event));
   }
-  const registry = new AccountRegistry(bot, config(adapterConfig), { segment, logger, timers }); registry.register(); registry.setOnline(true); t.after(() => registry.dispose());
+  const registry = new AccountRegistry(bot, config(adapterConfig), { segment, logger, timers, getMasterQQ: () => cfg.masterQQ }); registry.register(); registry.setOnline(true); t.after(() => registry.dispose());
   const api = fakeApi(); const mapper = new EventMapper({ registry, api, config: config(adapterConfig), logger });
   async function flush() { await Promise.all(pending.splice(0)); }
 

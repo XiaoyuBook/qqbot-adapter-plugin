@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | `Bot[e.self_id]`、`e.bot` | 同一 QQBot 账号，`adapter='QQBot'`，`isOnline()` 返回连接状态 | 群、C2C；不替换根 Bot 默认账号 | 宿主通过。`public-contracts` 账号探针、NapCat 两种启动顺序；保留根账号行为 |
 | `e.user_id`、`e.sender.user_id` | 未关联为 `qqbot:AppID:group-user/c2c-user:OpenID`；可信关联返回既有 QQ 数据标识字符串 | AppID、群/私聊分域；`e.qqbot.principalId` 保留平台主体 | 宿主通过。探针覆盖关联、重载、撤销、切换 AppID、私聊不继承群关联；Runtime 传递同一数据归属 |
-| `e.isMaster` | 仅取本账号对应场景的 OpenID 授权，固定 getter | 映射到旧 QQ、宿主 masterQQ、入站自称身份均不增加权限 | `public-contracts` 与 `integration`、`user-mapping` 覆盖；不是 QQ 号码所有权认证 |
+| `e.isMaster` | 本账号对应场景的直接 OpenID 授权，或已确认主人绑定与宿主当前 `masterQQ`，受保护 getter | 普通旧数据关联、入站自称身份不增加权限；群聊 / C2C 分离，继承权限随宿主名单撤销 | `master-bindings` 与真实宿主 `master-binding`、`public-contracts` 等覆盖；申请本身不证明 QQ 号码所有权 |
 | `account.pickGroup(groupId)` | 已观察群的联系人，`info.group_id` 和 `group_id` 可读 | 只接受本账号群标识；未知群拒绝，不推断数字 QQ 群号 | 群探针实际取联系人并发送、消费回执；旧事件联系人不因新事件改变路由 |
 | `account.pickFriend(userId)` / `pickUser` | 已观察 C2C 好友联系人，保留字符串 ID | 群成员 OpenID 不能用于推断 C2C 身份 | C2C 探针及跨场景拒绝测试；私聊 `getInfo/getSimpleInfo` 返回已观察资料副本 |
 | `group.pickMember(userId)` / `account.pickMember(groupId,userId)` | 群成员联系人；`member.group` 指向群联系人，`info.group_id` 正确 | 群；成员的 `sendMsg` 不能代替官方不支持的“群成员转私聊” | **修复缺失的群归属**；成员资料/权限依缓存或官方查询。群探针与已有群管合同覆盖 |

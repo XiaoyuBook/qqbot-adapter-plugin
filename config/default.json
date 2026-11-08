@@ -10,6 +10,7 @@
   "allowProactive": false,
   "mentionBeforeImage": true,
   "userIdMappings": {},
+  "masterUserMappings": {},
   "masterGroupOpenids": [],
   "masterC2COpenids": [],
   "allowedGroupOpenids": [],

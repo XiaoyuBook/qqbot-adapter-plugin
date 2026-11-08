@@ -1,5 +1,5 @@
 import { validOpenid } from './config.js';
-import { identity, fixMaster, isMaster } from './identity.js';
+import { identity, fixMaster } from './identity.js';
 import { PassiveReply, installReply } from './reply.js';
 import { AdapterError } from './errors.js';
 import { eventContext } from './context.js';
@@ -113,7 +113,7 @@ export class EventMapper {
     };
     if (atBot) event.message.push({ type: 'at', qq: this.registry.id, text: 'QQ 官方机器人' });
     event.message.push(...parsed.parts);
-    fixMaster(event, isMaster(this.config, scope, openid));
+    fixMaster(event, () => this.registry.isMaster(scope, openid));
     if (sourceReference) event.source = { message_id: sourceReference, ref_idx: sourceReference, message: [] };
     this.registry.rememberMessage(scope, target, d.id, { own: false, at: timestamp, ref_idx: referenceId });
     const reply = new PassiveReply({ registry: this.registry, api: this.api, config: this.config, scope, target, senderId: userId, messageId: d.id, referenceId, createdAt, online: () => this.registry.online, logger: this.logger, now: this.now, onError: error => { event.qqbot.lastError = error; }, onCompatibility: code => { if (!event.qqbot.compatibility.includes(code)) event.qqbot.compatibility.push(code); } });
@@ -164,7 +164,7 @@ export class EventMapper {
     const groupId = scope === 'group' ? identity(this.config.appId, 'group', target) : undefined;
     const resolved = d.data?.resolved ?? {};
     const event = { bot: this.registry.account, self_id: this.registry.id, post_type: 'notice', notice_type: 'qqbot', sub_type: 'button', user_id: userId, ...(groupId ? { group_id: groupId } : {}), time: Math.floor(timestamp / 1000), isGroup: scope === 'group', isPrivate: scope === 'c2c', adapter: 'QQBot', sender: { user_id: userId, nickname: 'QQBot 用户', role: 'member' }, qqbot: { appId: this.config.appId, scope, userOpenid: openid, ...(groupId ? { groupOpenid: target } : {}), interactionId: d.id, eventId: typeof payload.id === 'string' ? payload.id : d.id, buttonId: typeof resolved.button_id === 'string' ? resolved.button_id.slice(0, 256) : '', buttonData: typeof resolved.button_data === 'string' ? resolved.button_data.slice(0, 4096) : '', acknowledged: true, compatibility: [], lastError: null, segment: richSegment } };
-    fixMaster(event, isMaster(this.config, scope, openid));
+    fixMaster(event, () => this.registry.isMaster(scope, openid));
     const reply = new PassiveReply({ registry: this.registry, api: this.api, config: this.config, scope, target, senderId: userId, eventId: event.qqbot.eventId, createdAt: timestamp, online: () => this.registry.online, logger: this.logger, now: this.now, onError: error => { event.qqbot.lastError = error; }, onCompatibility: code => event.qqbot.compatibility.push(code) });
     installReply(event, reply);
     const info = groupId ? this.registry.account.gl.get(groupId) ?? { group_id: groupId, name: 'QQBot 群' } : { user_id: userId, nickname: 'QQBot 用户' };
@@ -193,7 +193,7 @@ export class EventMapper {
     const joining = payload.t === 'GROUP_JOIN_REQUEST';
     const type = payload.t === 'GROUP_MEMBER_ADD' ? 'increase' : payload.t === 'GROUP_MEMBER_REMOVE' ? 'decrease' : 'qqbot';
     const event = { bot: this.registry.account, self_id: this.registry.id, post_type: joining ? 'request' : 'notice', ...(joining ? { request_type: 'group', sub_type: 'add' } : type === 'qqbot' ? { notice_type: 'qqbot', sub_type: payload.t.toLowerCase() } : { notice_type: 'group', sub_type: type }), group_id: groupId, user_id: userId, time: Math.floor(timestamp / 1000), isGroup: true, isPrivate: false, adapter: 'QQBot', sender: { user_id: userId, nickname: typeof d.username === 'string' ? d.username.slice(0, 200) : 'QQBot 用户', role: 'member' }, ...(validOpenid(d.op_member_openid) ? { operator_id: this.registry.userId('group-user', d.op_member_openid) } : {}), qqbot: { appId: this.config.appId, scope: 'group', groupOpenid: target, userOpenid: openid, eventType: payload.t, compatibility: [], lastError: null } };
-    fixMaster(event, isMaster(this.config, 'group', openid));
+    fixMaster(event, () => this.registry.isMaster('group', openid));
     this.registry.observe(this.registry.account.gl, groupId, { group_id: groupId, name: 'QQBot 群' });
     let reply;
     if (['GROUP_ADD_ROBOT', 'GROUP_MSG_RECEIVE'].includes(payload.t) && typeof payload.id === 'string' && payload.id.length <= 1024) {

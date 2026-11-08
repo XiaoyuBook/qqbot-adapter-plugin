@@ -5,7 +5,8 @@ QQ 官方平台的 OpenID 与普通 QQ 号码不是同一种标识。身份按 A
 - 未关联用户使用 `qqbot:<AppID>:group-user:<OpenID>` 或 `qqbot:<AppID>:c2c-user:<OpenID>`。
 - 可信管理员可通过 `userIdMappings` 将完整平台主体关联到既有数据归属字符串。业务读取使用关联标识，出站仍还原为对应平台 OpenID。
 - 群聊关联不自动授予 C2C 身份，跨 AppID 不共享反向映射，同一场景下有歧义的映射拒绝加载。
-- 主人权限独立按原始 OpenID 授权；关联到宿主主人号码不会提升权限。适配器不提供聊天自报号码自动绑定。
+- 普通 `userIdMappings` 关联到宿主主人号码不会提升权限。只有经过管理页确认的 `masterUserMappings` 才会在目标 QQ 仍在宿主 `masterQQ` 时继承主人权限，也可独立使用直接 OpenID 授权。
+- `#QQBot绑定主人` 只创建限时申请，管理员在锅巴选择申请和已有云崽主人后确认；不会按聊天自报号码自动授予权限。操作见 [配置指南](CONFIGURATION.md#主人与访问范围)。
 
 ## 离线迁移工具
 

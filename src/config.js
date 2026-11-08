@@ -21,16 +21,21 @@ export function validateConfig(value) {
     if (!Array.isArray(cfg[key]) || cfg[key].length > 1000 || !cfg[key].every(validOpenid)) throw new AdapterError('CONFIG_INVALID');
     cfg[key] = [...new Set(cfg[key])];
   }
-  if (!cfg.userIdMappings || typeof cfg.userIdMappings !== 'object' || Array.isArray(cfg.userIdMappings) || Object.keys(cfg.userIdMappings).length > 1000) throw new AdapterError('CONFIG_INVALID');
+  for (const field of ['userIdMappings', 'masterUserMappings']) {
+    if (!cfg[field] || typeof cfg[field] !== 'object' || Array.isArray(cfg[field]) || Object.keys(cfg[field]).length > 1000) throw new AdapterError('CONFIG_INVALID');
+    for (const [principal, qq] of Object.entries(cfg[field])) {
+      if (!/^qqbot:(\d{1,32}):(group-user|c2c-user):[A-Za-z0-9_-]{1,128}$/.test(principal) || typeof qq !== 'string' || !/^[1-9]\d{4,11}$/.test(qq)) throw new AdapterError('CONFIG_INVALID');
+      if (field === 'masterUserMappings' && Object.hasOwn(cfg.userIdMappings, principal) && cfg.userIdMappings[principal] !== qq) throw new AdapterError('CONFIG_INVALID');
+    }
+    cfg[field] = { ...cfg[field] };
+  }
   const targets = new Set();
-  for (const [principal, qq] of Object.entries(cfg.userIdMappings)) {
-    const match = /^qqbot:(\d{1,32}):(group-user|c2c-user):[A-Za-z0-9_-]{1,128}$/.exec(principal);
-    if (!match || typeof qq !== 'string' || !/^[1-9]\d{4,11}$/.test(qq)) throw new AdapterError('CONFIG_INVALID');
-    const target = `${match[1]}:${match[2]}:${qq}`;
+  for (const [principal, qq] of Object.entries({ ...cfg.userIdMappings, ...cfg.masterUserMappings })) {
+    const [, appId, kind] = /^qqbot:(\d{1,32}):(group-user|c2c-user):/.exec(principal);
+    const target = appId + ':' + kind + ':' + qq;
     if (targets.has(target)) throw new AdapterError('CONFIG_INVALID');
     targets.add(target);
   }
-  cfg.userIdMappings = { ...cfg.userIdMappings };
   for (const [key, [min, max]] of Object.entries(ranges)) {
     if (!Number.isInteger(cfg[key]) || cfg[key] < min || cfg[key] > max) throw new AdapterError('CONFIG_INVALID');
   }
@@ -107,9 +112,12 @@ export class ConfigStore {
     return { ...config, appSecret: '', secretConfigured: Boolean(appSecret) };
   }
 
-  save(patch) {
+  save(patch) { return this.update(() => patch); }
+
+  update(updater) {
     const operation = this.#queue.then(async () => {
       const previous = await this.#read();
+      const patch = await updater(previous.config);
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new AdapterError('CONFIG_INVALID');
       const configPatch = {};
       for (const [key, value] of Object.entries(patch)) {
