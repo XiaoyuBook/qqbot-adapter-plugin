@@ -69,10 +69,11 @@ test('malformed, recursive, oversized and unsupported forwards fail with safe bo
   for (const input of [Array.from({ length: 101 }, () => ({ message: 'x' })), { message: 'x'.repeat(64001) }, { message: deep }, { message: Array.from({ length: 1001 }, () => []) }, { message: tooManyButtons }]) await assert.rejects(makeForwardMsg(input), { code: 'FORWARD_LIMIT' });
 });
 
-test('forward content still obeys reply ceiling, offline state and envelope authenticity', async () => {
-  const f = fixture({ maxReplies: 1 }), e = await f.mapper.dispatch(payload());
+test('forward content splits into messages and respects offline state and envelope authenticity', async () => {
+  const f = fixture(), e = await f.mapper.dispatch(payload());
   const forward = await e.group.makeForwardMsg({ message: 'x'.repeat(1501) });
-  assert.equal(await e.reply(forward), false); assert.equal(e.qqbot.lastError.code, 'REPLY_LIMIT'); assert.equal(f.api.calls.length, 0);
+  assert.equal((await e.reply(forward)).completed_parts, 2);
+  assert.deepEqual(f.api.calls.map(call => call.body.msg_seq), [1, 2]);
   f.registry.setOnline(false); assert.equal(await e.reply(forward), false); assert.equal(e.qqbot.lastError.code, 'OFFLINE');
   f.registry.setOnline(true);
   assert.equal(await e.reply({ type: 'qqbot-forward', data: { meta: { detail: {} } } }), false); assert.equal(e.qqbot.lastError.code, 'UNSUPPORTED_MESSAGE');

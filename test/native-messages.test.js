@@ -66,12 +66,12 @@ test('timer recall options are handled once and cancelled on account shutdown', 
   await timers.tick(10000); assert.equal(f.api.calls.filter(call => call.method === 'DELETE').length, 1);
 });
 
-test('C2C has four replies and sixty-minute context while group respects its shorter window', async () => {
+test('C2C can submit more than four replies and has a sixty-minute context', async () => {
   const f = fixture();
   const old = new Date(Date.now() - 20 * 60 * 1000).toISOString();
   const e = await f.mapper.dispatch(payload('c2c', { timestamp: old })); assert.ok(e);
-  for (let i = 0; i < 4; i++) assert.ok((await e.reply('ok')).message_id);
-  assert.equal(await e.reply('fifth'), false); assert.equal(e.qqbot.lastError.code, 'REPLY_LIMIT');
+  for (let i = 0; i < 5; i++) assert.ok((await e.reply('ok')).message_id);
+  assert.deepEqual(f.api.calls.map(call => call.body.msg_seq), [1, 2, 3, 4, 5]);
   assert.equal(await f.mapper.dispatch(payload('group', { timestamp: old })), false);
 });
 
@@ -87,8 +87,12 @@ test('event-local account sends survive async interleaving and never borrow anot
 
 test('proactive sending is explicit opt-in, separate from passive IDs and respects offline state', async () => {
   const f = fixture({ allowProactive: true }), e = await f.mapper.dispatch(payload());
-  const result = await e.bot.sendGroupMsg(e.group_id, 'scheduled notice'); assert.ok(result.message_id);
-  assert.equal(f.api.calls[0].body.msg_id, undefined); assert.equal(f.api.calls[0].body.event_id, undefined); assert.equal(f.api.calls[0].body.msg_seq, undefined);
+  const result = await e.bot.sendGroupMsg(e.group_id, 'x'.repeat(7501));
+  assert.equal(result.completed_parts, 6);
+  assert.equal(f.api.calls.length, 6);
+  for (const { body } of f.api.calls) {
+    assert.equal(body.msg_id, undefined); assert.equal(body.event_id, undefined); assert.equal(body.msg_seq, undefined);
+  }
   f.registry.setOnline(false); assert.throws(() => e.bot.sendGroupMsg(e.group_id, 'offline'), { code: 'OFFLINE' });
 });
 

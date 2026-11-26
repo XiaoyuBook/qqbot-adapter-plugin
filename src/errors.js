@@ -27,7 +27,6 @@ const messages = Object.freeze({
   OFFLINE: 'QQBot 当前离线，无法发送消息。',
   PASSIVE_ONLY: '仅支持事件内的被动回复；请使用 e.reply 或当前事件的群/好友对象。',
   REPLY_EXPIRED: '被动回复窗口已过期，请重新发送消息触发。',
-  REPLY_LIMIT: '本条触发消息的回复次数已用尽，请重新触发。',
   FORWARD_INVALID: '合并内容格式不支持；可整理文字、图片和命令按钮说明。',
   FORWARD_LIMIT: '合并内容过长或层级过多，请减少条目后重新触发。',
   UNSUPPORTED_MESSAGE: '消息格式无效；支持文本、图片、语音、视频、文件、Markdown、按钮键盘、图文卡片以及适配器构建的合并内容。',

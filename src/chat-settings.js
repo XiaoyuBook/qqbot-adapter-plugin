@@ -10,7 +10,6 @@ export const chatSettings = Object.freeze([
   { key: 'allowProactive', group: '消息与权限', name: '主动消息', description: '允许主动发送给已知联系人', note: '允许向已知联系人主动发送，受平台额度限制。' },
   { key: 'replyWindowSeconds', group: '回复策略', name: '群回复窗口', description: '群聊被动回复的有效时间', unit: '秒', min: 1, max: 300, factor: 1 },
   { key: 'c2cReplyWindowSeconds', group: '回复策略', name: '私聊回复窗口', description: '私聊被动回复的有效时间', unit: '秒', min: 1, max: 3600, factor: 1 },
-  { key: 'maxReplies', group: '回复策略', name: '回复次数', description: '每条触发的回复上限', unit: '次', min: 1, max: 5, factor: 1, note: '每条触发的本地上限，C2C 另受最多 4 次限制。' },
   { key: 'requestTimeoutMs', group: '资源限制', name: '请求超时', description: '接口请求的等待时间', unit: '秒', min: 1, max: 120, factor: 1000 },
   { key: 'maxImageBytes', group: '资源限制', name: '图片上限', description: '本地单张图片大小上限', unit: 'MiB', min: 1, max: 200, factor: MiB, note: '本地大小上限，同条 @ 图片还受素材 10 MiB 限制。' },
   { key: 'maxMediaBytes', group: '资源限制', name: '媒体上限', description: '本地语音、视频、文件大小上限', unit: 'MiB', min: 1, max: 200, factor: MiB, note: '本地语音、视频、文件上限，平台仍可能另有限制。' }

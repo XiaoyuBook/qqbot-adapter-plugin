@@ -198,10 +198,13 @@ for (const scope of ['group', 'c2c']) test('public planning: permitted proactive
   assert.ok(sent(f).every(c => c.body.msg_id === undefined && c.body.msg_seq === undefined));
 });
 
-test('public planning: forward quota is checked before any image upload or message delivery', async t => {
+test('public planning: multi-part forwards can submit more than five parts to the platform', async t => {
   const { f, result } = await run(t, async ({ event: e }) => e.reply(await e.bot.makeForwardMsg(Array.from({ length: 6 }, (_, i) => ({ message: [png, e.bot.segment.button([{ text: 'Choose', input: '#choose' + i }])] }))), false, { receipt: true }));
-  assert.equal(result.ok, false); assert.equal(result.failure.code, 'REPLY_LIMIT'); assert.ok(result.total_parts > 5);
-  assert.equal(f.api.uploads.length, 0); assert.equal(sent(f).length, 0); assert.equal(f.api.calls.some(c => c.route.endsWith('/files') || c.route.endsWith('/prepare')), false);
+  assert.equal(result.ok, true);
+  assert.ok(result.total_parts > 5);
+  assert.equal(result.completed_parts, result.total_parts);
+  assert.deepEqual(sent(f).map(c => c.body.msg_seq), Array.from({ length: result.total_parts }, (_, i) => i + 1));
+  assert.equal(f.api.calls.filter(c => c.route.endsWith('/files') || c.route.endsWith('/prepare')).length, 6);
 });
 
 test('public planning: button permission fallback preserves every node order and receipt', async t => {

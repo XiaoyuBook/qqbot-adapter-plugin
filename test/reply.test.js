@@ -68,19 +68,39 @@ test('concurrent replies serialize same trigger seq, no retry after ambiguous de
   let attempts = 0; f.api.request = async () => { attempts++; throw new Error('FAKE_SECRET PRIVATE_CHAT'); };
   assert.equal(await e.reply('four'), false); assert.equal(attempts, 1); assert.equal(f.logger.records.join().includes('FAKE_SECRET'), false); assert.equal(e.qqbot.lastError.code, 'API_RESPONSE');
 });
-test('expiry, offline and per-trigger reply ceiling have no fabricated success', async () => {
+test('expiry and offline state have no fabricated success', async () => {
   let now = 0; const api = fakeApi(); const errors = [];
-  const reply = new PassiveReply({ api, config: config({ maxReplies: 1 }), scope: 'c2c', target: 'openid', messageId: 'trigger', createdAt: 0, now: () => now, onError: e => errors.push(e), logger: quietLogger() });
-  await reply.send('first'); assert.equal(await reply.send('second'), false); assert.equal(errors.at(-1).code, 'REPLY_LIMIT'); assert.equal(api.calls.length, 1);
   const expired = new PassiveReply({ api, config: config(), scope: 'group', target: 'g', messageId: 'x', createdAt: 0, now: () => now, onError: e => errors.push(e) });
   now = 240001; assert.equal(await expired.send('expired'), false); assert.equal(errors.at(-1).code, 'REPLY_EXPIRED');
   const offline = new PassiveReply({ api, config: config(), online: () => false, onError: e => errors.push(e) });
   assert.equal(await offline.send('offline'), false); assert.equal(errors.at(-1).code, 'OFFLINE');
 });
-test('Unicode text split preserves codepoints and rejects excess before any POST', async () => {
+test('Unicode text split preserves codepoints and sends each part in order', async () => {
   const f = fixture(); const e = await f.mapper.dispatch(payload());
   const text = '😀'.repeat(1501); await e.reply(text); assert.equal(f.api.calls[0].body.content, '😀'.repeat(1500)); assert.equal(f.api.calls[1].body.content, '😀');
-  const count = f.api.calls.length; assert.equal(await e.reply('x'.repeat(6000)), false); assert.equal(f.api.calls.length, count); assert.equal(e.qqbot.lastError.code, 'REPLY_LIMIT');
+  const result = await e.reply('x'.repeat(6000));
+  assert.equal(result.completed_parts, 4);
+  assert.deepEqual(f.api.calls.map(call => call.body.msg_seq), [1, 2, 3, 4, 5, 6]);
+});
+
+test('the platform decides whether to accept later group replies to the same trigger', async () => {
+  const f = fixture({ maxReplies: 1 }); const e = await f.mapper.dispatch(payload());
+  const request = f.api.request.bind(f.api);
+  let rejected = 0;
+  f.api.request = async (method, route, body) => {
+    if (body?.msg_seq === 6) {
+      rejected++;
+      throw new AdapterError('API_REJECTED', { status: 429, platformCode: 123 });
+    }
+    return request(method, route, body);
+  };
+  for (let i = 0; i < 5; i++) assert.ok((await e.reply('progress')).message_id);
+  const result = await e.reply('sixth', false, { receipt: true });
+  assert.equal(rejected, 1);
+  assert.equal(result.failure.delivery, 'rejected');
+  assert.equal(result.failure.platformCode, 123);
+  assert.ok((await e.reply('later progress')).message_id);
+  assert.deepEqual(f.api.calls.map(call => call.body.msg_seq), [1, 2, 3, 4, 5, 7]);
 });
 test('missing upload result or platform failure never claims image success or auto-retries', async () => {
   const f = fixture(); const e = await f.mapper.dispatch(payload()); f.api.request = async () => ({});

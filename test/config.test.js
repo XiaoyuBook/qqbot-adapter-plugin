@@ -45,10 +45,24 @@ test('concurrent configuration updates serialize without losing writes', async t
 });
 test('validate public fields, numeric OpenID remains string, reject unknown/prototype fields', async t => {
   assert.deepEqual(validateConfig({ masterC2COpenids: ['00123', '00123'] }).masterC2COpenids, ['00123']);
-  for (const patch of [{ appId: 123 }, { enabled: 'true' }, { appSecret: secret }, { masterGroupOpenids: [123] }, { masterC2COpenids: ['a/b'] }, { maxReplies: 6 }, { replyWindowSeconds: 301 }, { c2cReplyWindowSeconds: 3601 }, { maxMediaBytes: 209715201 }, { receiveC2C: false, receiveGroup: false, enabled: true, appId: '123' }, JSON.parse('{"__proto__":{}}')]) assert.throws(() => validateConfig(patch), { code: 'CONFIG_INVALID' });
+  for (const patch of [{ appId: 123 }, { enabled: 'true' }, { appSecret: secret }, { masterGroupOpenids: [123] }, { masterC2COpenids: ['a/b'] }, { replyWindowSeconds: 301 }, { c2cReplyWindowSeconds: 3601 }, { maxMediaBytes: 209715201 }, { receiveC2C: false, receiveGroup: false, enabled: true, appId: '123' }, JSON.parse('{"__proto__":{}}')]) assert.throws(() => validateConfig(patch), { code: 'CONFIG_INVALID' });
   const store = await storeFor(t);
   await assert.rejects(store.save({ appId: '123', enabled: true }), { code: 'SECRET_REQUIRED' });
   await assert.rejects(store.save({ appSecret: `${secret}\n` }), { code: 'CONFIG_INVALID' });
+});
+test('legacy reply quota is ignored on load and discarded when settings are saved', async t => {
+  const store = await storeFor(t);
+  await store.save({ appId: '123', appSecret: secret, enabled: true });
+  const document = JSON.parse(await fs.readFile(store.filename, 'utf8'));
+  document.config.maxReplies = 1;
+  await fs.writeFile(store.filename, JSON.stringify(document));
+  assert.equal((await store.read()).config.enabled, true);
+  assert.equal(Object.hasOwn(await store.publicData(), 'maxReplies'), false);
+  await store.save({ maxReplies: 1, requestTimeoutMs: 30000 });
+  const saved = JSON.parse(await fs.readFile(store.filename, 'utf8'));
+  assert.equal(Object.hasOwn(saved.config, 'maxReplies'), false);
+  assert.equal(saved.config.requestTimeoutMs, 30000);
+  assert.equal(saved.appSecret, secret);
 });
 test('POSIX config directory and file modes private', { skip: process.platform === 'win32' }, async t => {
   const store = await storeFor(t); await store.save({ appId: '123', appSecret: secret });

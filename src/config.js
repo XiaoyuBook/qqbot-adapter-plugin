@@ -8,13 +8,15 @@ export const pluginRoot = fileURLToPath(new URL('../', import.meta.url));
 export const defaults = Object.freeze(JSON.parse(await fs.readFile(new URL('../config/default.json', import.meta.url), 'utf8')));
 const booleans = ['enabled', 'sandbox', 'receiveGroup', 'receiveC2C', 'receiveGroupMessages', 'receiveGroupNotices', 'groupManagement', 'allowProactive', 'mentionBeforeImage'];
 const lists = ['masterGroupOpenids', 'masterC2COpenids', 'allowedGroupOpenids', 'allowedC2COpenids'];
-const ranges = { replyWindowSeconds: [1, 300], c2cReplyWindowSeconds: [1, 3600], maxReplies: [1, 5], maxImageBytes: [1, 209715200], maxMediaBytes: [1, 209715200], requestTimeoutMs: [1000, 120000], reconnectMinMs: [1000, 60000], reconnectMaxMs: [1000, 300000] };
+const ranges = { replyWindowSeconds: [1, 300], c2cReplyWindowSeconds: [1, 3600], maxImageBytes: [1, 209715200], maxMediaBytes: [1, 209715200], requestTimeoutMs: [1000, 120000], reconnectMinMs: [1000, 60000], reconnectMaxMs: [1000, 300000] };
 export const validOpenid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
 export function validateConfig(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AdapterError('CONFIG_INVALID');
-  if (Object.keys(value).some(key => !Object.hasOwn(defaults, key))) throw new AdapterError('CONFIG_INVALID');
+  if (Object.keys(value).some(key => key !== 'maxReplies' && !Object.hasOwn(defaults, key))) throw new AdapterError('CONFIG_INVALID');
   const cfg = { ...structuredClone(defaults), ...value };
+  // Existing private configuration and older settings clients may still include this field.
+  delete cfg.maxReplies;
   for (const key of booleans) if (typeof cfg[key] !== 'boolean') throw new AdapterError('CONFIG_INVALID');
   if (typeof cfg.appId !== 'string' || (cfg.appId !== '' && !/^\d{1,32}$/.test(cfg.appId))) throw new AdapterError('CONFIG_INVALID');
   for (const key of lists) {
@@ -121,7 +123,7 @@ export class ConfigStore {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new AdapterError('CONFIG_INVALID');
       const configPatch = {};
       for (const [key, value] of Object.entries(patch)) {
-        if (key === 'appSecret' || key === 'secretConfigured') continue;
+        if (key === 'appSecret' || key === 'secretConfigured' || key === 'maxReplies') continue;
         if (!Object.hasOwn(defaults, key)) throw new AdapterError('CONFIG_INVALID');
         configPatch[key] = value;
       }

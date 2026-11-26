@@ -34,7 +34,6 @@ export function createGuobaSupport({ store, reload = async () => {}, bindings = 
         ...listFields.map(field => ({ field, label: ({ masterGroupOpenids: '授权主人 member_openid（群）', masterC2COpenids: '授权主人 user_openid（C2C）', allowedGroupOpenids: '允许的 group_openid', allowedC2COpenids: '允许的 user_openid' })[field], component: 'InputTextArea', bottomHelpMessage: '每行一个原始 OpenID；两个场景分别配置。空白名单允许全部，空主人列表不授权任何人。' })),
         { field: 'replyWindowSeconds', label: '被动回复窗口（秒）', component: 'InputNumber', componentProps: { min: 1, max: 300 } },
         { field: 'c2cReplyWindowSeconds', label: '单聊被动回复窗口（秒）', component: 'InputNumber', componentProps: { min: 1, max: 3600 } },
-        { field: 'maxReplies', label: '每条触发最大回复数', component: 'InputNumber', componentProps: { min: 1, max: 5 } },
         { field: 'requestTimeoutMs', label: '请求超时（毫秒）', component: 'InputNumber', componentProps: { min: 1000, max: 120000 } },
         { field: 'reconnectMinMs', label: '最短重连间隔（毫秒）', component: 'InputNumber', componentProps: { min: 1000, max: 60000 } },
         { field: 'reconnectMaxMs', label: '最长重连间隔（毫秒）', component: 'InputNumber', componentProps: { min: 1000, max: 300000 } },

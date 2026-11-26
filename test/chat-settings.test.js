@@ -41,7 +41,7 @@ test('all setting examples, shorthand, explicit units and queries match the same
     }
   }
   const panel = settingsPanel(defaults);
-  assert.deepEqual(panel.groups.map(group => group.rows.length), [5, 3, 3]);
+  assert.deepEqual(panel.groups.map(group => group.rows.length), [5, 2, 3]);
   for (const row of panel.rows) {
     const parsed = parseSettingsCommand(row.example);
     assert.equal(parsed.type, 'set');
@@ -96,7 +96,7 @@ test('current local OpenID grants are required for QQBot settings; QQ group role
 test('panel data and text include only allowed settings, never account identity or credentials', () => {
   const secret = 'SENSITIVE_SENTINEL';
   const data = settingsPanel({ ...defaults, appId: secret, appSecret: secret, userIdMappings: { [secret]: secret }, masterGroupOpenids: [secret], allowedC2COpenids: [secret] }, { state: 'online', reason: secret, session: secret });
-  assert.equal(data.rows.length, 11); assert.equal(data.connection, '已连接');
+  assert.equal(data.rows.length, 10); assert.equal(data.connection, '已连接');
   assert.equal(JSON.stringify(data).includes(secret), false);
   assert.equal(panelText({ ...data, version: 'test' }).includes(secret), false);
   assert.equal(settingsPanel(defaults, { state: secret }).connection, '状态未知');
@@ -184,8 +184,8 @@ test('queued edits are serialized and recheck current grants before saving', asy
   release(); await Promise.all([first, second]); assert.deepEqual(order, ['first', 'second']);
   assert.equal(f.controller.active.mapper.config.requestTimeoutMs, 45000);
   await f.store.save({ masterGroupOpenids: [] });
-  await assert.rejects(f.controller.configure({ maxReplies: 1 }, { authorize: c => canManageSettings(event(), c) }), { code: 'PERMISSION_REQUIRED' });
-  assert.equal((await f.store.read()).config.maxReplies, 5);
+  await assert.rejects(f.controller.configure({ requestTimeoutMs: 1000 }, { authorize: c => canManageSettings(event(), c) }), { code: 'PERMISSION_REQUIRED' });
+  assert.equal((await f.store.read()).config.requestTimeoutMs, 45000);
 });
 test('reload failure is recorded as failure, while saved config remains and error details stay private', async t => {
   const f = await controllerFixture(t); f.fail();

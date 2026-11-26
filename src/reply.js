@@ -56,7 +56,6 @@ function validateOptions(quote, extra) {
 export class PassiveReply {
   constructor({ api, config, registry, scope, target, senderId, messageId, eventId, referenceId, proactive = false, createdAt, online = () => true, logger, now = Date.now, onError = () => {}, onCompatibility = () => {} }) {
     Object.assign(this, { api, config, registry, scope, target, senderId, messageId, eventId, referenceId, proactive, createdAt, online, logger, now, onError, onCompatibility });
-    this.limit = Math.min(config.maxReplies, proactive ? 5 : scope === 'c2c' ? 4 : 5);
     this.windowSeconds = scope === 'c2c' ? config.c2cReplyWindowSeconds ?? config.replyWindowSeconds : config.replyWindowSeconds;
     this.sequence = 0;
     this.queue = Promise.resolve();
@@ -69,7 +68,6 @@ export class PassiveReply {
     if (!this.online()) throw new AdapterError('OFFLINE');
     if (!this.messageId && !this.eventId && !this.proactive) throw new AdapterError('PASSIVE_ONLY');
     if (!this.proactive && this.now() - this.createdAt > this.windowSeconds * 1000) throw new AdapterError('REPLY_EXPIRED');
-    if (this.sequence >= this.limit) throw new AdapterError('REPLY_LIMIT');
   }
   async #post(body, recallSeconds = 0) {
     this.#check();
@@ -150,7 +148,6 @@ export class PassiveReply {
         const parts = await messageParts(message, this.config, context);
         total = parts.length;
         const reference = this.reference(context.quote);
-        if (this.sequence + parts.length > this.limit) throw new AdapterError('REPLY_LIMIT');
         const post = body => { stage = 'message'; return this.#post(reference ? { ...body, message_reference: reference } : body, extra?.recallMsg); };
         for (const part of parts) {
           stage = 'validation';
