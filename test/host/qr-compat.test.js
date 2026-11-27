@@ -10,9 +10,10 @@ import { payload, png } from '../helpers.js';
 import { patchQrLogSource } from '../../scripts/prepare-qr-log-patch.mjs';
 import { patchXiaoyaoQr } from '../../scripts/prepare-xiaoyao-qr-patch.mjs';
 
-async function qrModules({ timers, logs, Model, renders = [], gsCfg = {} }) {
+async function qrModules({ timers, logs, Model, renders = [], gsCfg = {}, hostBinding }) {
   const redisData = new Map();
-  const context = vm.createContext({ Buffer, console, segment, process: { cwd: () => '/isolated' }, Bot: { logger: { mark: value => logs.push(value) } }, redis: { get: async key => redisData.get(key) ?? null, set: async (key, value) => redisData.set(key, value), del: async key => redisData.delete(key) }, setTimeout: callback => { timers.push(callback); return timers.length; } });
+  const log = value => logs.push(value);
+  const context = vm.createContext({ Buffer, console, segment, process: { cwd: () => '/isolated' }, Bot: { logger: { mark: log, warn: log } }, redis: { get: async key => redisData.get(key) ?? null, set: async (key, value) => redisData.set(key, value), del: async key => redisData.delete(key) }, setTimeout: callback => { timers.push(callback); return timers.length; } });
   const cache = new Map();
   const synthetic = (key, values) => {
     if (!cache.has(key)) cache.set(key, new vm.SyntheticModule(Object.keys(values), function () { for (const [name, value] of Object.entries(values)) this.setExport(name, value); }, { context }));
@@ -20,7 +21,17 @@ async function qrModules({ timers, logs, Model, renders = [], gsCfg = {} }) {
   };
   async function load(file, transform = value => value) {
     if (cache.has(file)) return cache.get(file);
-    const module = new vm.SourceTextModule(transform(await source('xiaoyao', file)), { context, identifier: file }); cache.set(file, module);
+    const module = new vm.SourceTextModule(transform(await source('xiaoyao', file)), {
+      context, identifier: file, importModuleDynamically: async specifier => {
+        assert.equal(specifier, 'file:///isolated/plugins/genshin/model/user.js');
+        assert.ok(hostBinding);
+        const binding = synthetic('host-binding', { default: hostBinding });
+        await binding.link(() => {});
+        await binding.evaluate();
+        return binding;
+      }
+    });
+    cache.set(file, module);
     await module.link(async specifier => {
       if (specifier === 'lodash') return synthetic('lodash', { default: lodash });
       if (specifier === 'moment') return synthetic('moment', { default: moment });
@@ -43,7 +54,7 @@ async function qrModules({ timers, logs, Model, renders = [], gsCfg = {} }) {
         });
         await wrapper.evaluate(); return wrapper;
       }
-      if (specifier.endsWith('/mhyTopUpLogin.js')) return synthetic('model', { default: Model });
+      if (specifier.endsWith('/mhyTopUpLogin.js')) return cache.get('model/mhyTopUpLogin.js') ?? synthetic('model', { default: Model });
       if (specifier === './user.js') return synthetic('user', { bindStoken: async () => { throw new Error('No real account binding allowed in tests'); }, default: Model });
       throw new Error(`Unexpected QR fixture import: ${specifier}`);
     });
@@ -97,14 +108,14 @@ const parseCookie = value => Object.fromEntries(value.split(';').filter(Boolean)
   return [pair.slice(0, separator), pair.slice(separator + 1)];
 }));
 
-async function finishQrSession({ failCookie = false, missingAccount = false } = {}) {
+async function finishQrSession({ failCookie = false, missingAccount = false, tokens = [{ name: 'stoken_v2', token: secret }] } = {}) {
   const logs = [], timers = [], replies = [], exchanges = [];
   let count = 0;
   class User {
     async getData(action, data, useStoredCookie) {
       if (action === 'qrCodeQuery') return { data: ++count === 1
         ? { status: 'Scanned', debug: secret }
-        : { status: 'Confirmed', user_info: missingAccount ? undefined : { aid: accountId, mid }, tokens: [{ name: 'stoken_v2', token: secret }] } };
+        : { status: 'Confirmed', user_info: missingAccount ? undefined : { aid: accountId, mid }, tokens } };
       if (action === 'exchange') {
         assert.equal(useStoredCookie, false);
         exchanges.push(data.dstTokenType);
@@ -141,8 +152,60 @@ test('QR rejects incomplete account info and unsuccessful exchanges before bindi
     const observed = await finishQrSession(options);
     assert.equal(observed.result, false);
     assert.deepEqual(observed.exchanges, exchanges);
-    assert.match(observed.replies.at(-1), /未能获取完整登录凭据/);
+    assert.match(observed.replies.at(-1), /#网页扫码绑定/);
+    assert.match(observed.logs.at(-1), options.missingAccount ? /MID=false 账号ID=false/ : /type=4 失败 retcode=-100/);
+    assert.doesNotMatch(observed.logs.at(-1), /FAKE|REJECTED/);
   }
+});
+
+test('App QR accepts typed or unlabelled SToken responses without using a different token type', async () => {
+  for (const tokens of [[{ token_type: 2, token: loginToken }, { token_type: 1, token: secret }], [{ token: secret }]]) {
+    const observed = await finishQrSession({ tokens });
+    assert.equal(parseCookie(observed.result.stoken).stoken, secret);
+  }
+  const observed = await finishQrSession({ tokens: [{ token_type: 2, token: loginToken }] });
+  assert.equal(observed.result, false);
+  assert.deepEqual(observed.exchanges, []);
+  assert.match(observed.logs.at(-1), /SToken=false/);
+});
+
+test('web QR reads direct cookies and binds them through the private game account path', async () => {
+  const timers = [], logs = [], calls = [], binds = [], replies = [];
+  class User {
+    async getData(action, data) {
+      calls.push([action, data.flow]);
+      if (action === 'qrCodeLogin') return { retcode: 0, data: { ticket: 'FAKE_TICKET', url: 'https://example.test/qr' } };
+      assert.equal(action, 'qrCodeQuery');
+      assert.equal(data.ticket, 'FAKE_TICKET');
+      return {
+        data: { status: 'Confirmed', user_info: { aid: accountId, mid }, tokens: [] },
+        qrCookies: ['ltoken_v2=' + loginToken + '=; Path=/; Secure', 'cookie_token_v2=' + cookieToken, 'unrelated=discard']
+      };
+    }
+  }
+  class HostBinding {
+    constructor(event) { this.event = event; }
+    async bing() { binds.push({ userId: this.event.user_id, cookie: this.event.ck }); }
+  }
+  const modules = await qrModules({ timers, logs, Model: User, hostBinding: HostBinding });
+  await modules.loadPatched('model/mhyTopUpLogin.js');
+  const renderer = await modules.load('adapter/render.js');
+  const app = await modules.loadPatched('apps/mhyTopUpLogin.js');
+  const msg = '#网页扫码绑定';
+  assert.match(msg, new RegExp(app.namespace.rule.qrCodeLogin.reg));
+  const event = { msg, user_id: '10001', isPrivate: true, reply: async value => replies.push(value) };
+  const flow = app.namespace.qrCodeLogin(event, { render: renderer.namespace.render });
+  for (let step = 0; step < 50; step++) {
+    while (timers.length) timers.shift()();
+    await Promise.resolve();
+  }
+  assert.equal(await flow, true);
+  assert.deepEqual(calls, [['qrCodeLogin', 'web'], ['qrCodeQuery', 'web']]);
+  assert.equal(binds.length, 1);
+  assert.equal(binds[0].userId, event.user_id);
+  assert.equal(parseCookie(binds[0].cookie).ltoken_v2, loginToken + '=');
+  assert.equal(parseCookie(binds[0].cookie).cookie_token_v2, cookieToken);
+  assert.doesNotMatch(binds[0].cookie, /unrelated|Path=/);
 });
 
 test('binding queries both games with the exchanged cookie and saves roles under the existing user ID', async () => {
@@ -209,9 +272,11 @@ test('private cookie refresh uses v2 fields for QR accounts and retains the lega
   assert.equal(parseCookie(replies[3]).cookie_token, 'FAKE_LEGACY_COOKIE');
 });
 
-test('actual request layer never logs credentials in network errors or rejected requests', async () => {
+test('actual request layer reads confirmed web cookies and never logs credentials on failures', async () => {
   const logs = [], fakeSecret = 'FAKE_REQUEST_CREDENTIAL_NEVER_PRINT';
   let rejectNetwork = true;
+  let confirmedWeb = false;
+  const qrCookies = ['ltoken_v2=' + loginToken, 'cookie_token_v2=' + cookieToken];
   const log = { error: value => logs.push(value), debug: value => logs.push(value) };
   const context = vm.createContext({ Buffer, process: { cwd: () => '/isolated' }, logger: log, Bot: { logger: log } });
   const dependencies = {
@@ -221,10 +286,14 @@ test('actual request layer never logs credentials in network errors or rejected 
     './mysTool.js': { default: { pass_api: 'https://example.test', passVersion: 'test-sdk' } }, crypto: { default: crypto },
     'node-fetch': { default: async () => {
       if (rejectNetwork) throw new Error(`https://example.test/?stoken=${fakeSecret}`);
+      if (confirmedWeb) return {
+        ok: true, headers: { raw: () => ({ 'set-cookie': qrCookies }) },
+        text: async () => JSON.stringify({ retcode: 0, data: { status: 'Confirmed' } })
+      };
       return { ok: true, text: async () => JSON.stringify({ retcode: -1, data: fakeSecret }) };
     } }
   };
-  const patched = patchQrLogSource('model/mys/mihoyoApi.js', Buffer.from(await source('xiaoyao', 'model/mys/mihoyoApi.js')));
+  const patched = patchXiaoyaoQr('model/mys/mihoyoApi.js', Buffer.from(await source('xiaoyao', 'model/mys/mihoyoApi.js')));
   const module = new vm.SourceTextModule(patched.toString('utf8'), { context });
   await module.link(specifier => {
     const exports = dependencies[specifier];
@@ -239,11 +308,16 @@ test('actual request layer never logs credentials in network errors or rejected 
   assert.equal(route.url, 'https://example.test/account/ma-cn-session/app/exchange');
   assert.deepEqual(JSON.parse(route.body), { dst_token_type: 4, src_token: { token: fakeSecret, token_type: 1 }, mid });
   assert.equal(route.headers['x-rpc-sdk_version'], 'test-sdk');
+  const web = api.getUrl('qrCodeQuery', undefined, { flow: 'web', ticket: 'FAKE_TICKET' });
+  assert.equal(web.url, 'https://passport-api.miyoushe.com/account/ma-cn-passport/web/queryQRLoginStatus');
+  assert.equal(web.headers['x-rpc-client_type'], '4');
   Object.assign(api, { e: { uid: 'test-uid' }, getBody: () => ({}), getAgent: async () => null, getUrl: () => ({ url: `https://example.test/?stoken=${fakeSecret}`, headers: { Cookie: fakeSecret }, body: fakeSecret }) });
   assert.equal(await api.getData('qrCodeQuery'), false);
   rejectNetwork = false;
   const result = await api.getData('qrCodeQuery');
   assert.equal(result.retcode, -1); assert.equal(result.data, fakeSecret); assert.equal(result.api, 'qrCodeQuery');
+  confirmedWeb = true;
+  assert.deepEqual((await api.getData('qrCodeQuery', { flow: 'web' })).qrCookies, qrCookies);
   assert.equal(logs.length, 2); assert.equal(logs.join('\n').includes(fakeSecret), false);
   assert.throws(() => patchQrLogSource('model/mys/mihoyoApi.js', Buffer.from('unreviewed source')), /Unexpected Xiaoyao source/);
 });

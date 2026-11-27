@@ -23,6 +23,24 @@ function replaceSection(text, first, next, replacement) {
   return text.slice(0, start) + replacement + text.slice(end);
 }
 
+function patchBindingApp(text) {
+  text = replace(text, '^#(扫码|二维码|辅助)(登录|绑定|登陆)$', '^#(扫码|网页扫码|二维码|辅助)(登录|绑定|登陆)$');
+  text = replace(text, 'let res = await Mys.qrCodeLogin()', `const flow = e.msg.startsWith('#网页') ? 'web' : 'app'
+	if (flow === 'web' && !e.isPrivate) {
+		await e.reply('请私聊发送【#网页扫码绑定】。')
+		return true
+	}
+	let res = await Mys.qrCodeLogin(flow)`);
+  text = replace(text, 'res = await Mys.GetQrCode(res.data.ticket)', 'res = await Mys.GetQrCode(res.data.ticket, flow)');
+  return replace(text, `e.msg = res?.stoken, e.raw_message = res?.stoken
+	e.isPrivate = true
+	await bindStoken(e, '1')`, `e.isPrivate = true
+	if (res.stoken) {
+		e.msg = res.stoken, e.raw_message = res.stoken
+		await bindStoken(e, '1', res.cookie?.startsWith("cookie_token_v2=") ? res.cookie : undefined)
+	}`);
+}
+
 function patchUserApp(text) {
   text = 'import { exchangeV2Credentials } from "../model/mys/mysTool.js";\n' + text;
   text = replace(text, "export async function bindStoken(e, uid = '') {", "export async function bindStoken(e, uid = '', qrCookie) {");
@@ -89,21 +107,41 @@ function patchUserApp(text) {
 }
 
 function patchQrModel(text) {
-  text = 'import { exchangeV2Credentials } from "./mys/mysTool.js";\n' + text;
+  text = 'import { exchangeV2Credentials, readWebQrCookie } from "./mys/mysTool.js";\n' + text;
+  text = replace(text, 'async qrCodeLogin() {', "async qrCodeLogin(flow = 'app') {");
+  text = replace(text, 'device: this.device\n        },false)\n        if (!res.data)', 'device: this.device, flow\n        },false)\n        if (!res?.data)');
+  text = replace(text, `this.e.reply(this.sendMsgUser)
+        let res = await this.user.getData("qrCodeLogin"`, `if (flow === 'app') this.e.reply(this.sendMsgUser)
+        let res = await this.user.getData("qrCodeLogin"`);
+  text = replace(text, 'async GetQrCode(ticket) {', "async GetQrCode(ticket, flow = 'app') {");
+  text = replace(text, 'device: this.device, ticket', 'device: this.device, ticket, flow');
   return replaceSection(text, '        if (!res?.data?.tokens', '    async UserPassMsg()', `
         if (res?.data?.status !== 'Confirmed') {
             await this.e.reply('验证超时', true)
             return false
         }
+        if (flow === 'web') {
+            const cookie = readWebQrCookie(res)
+            if (cookie) return { cookie }
+            await this.e.reply('网页扫码已确认，但米游社未返回完整的游戏查询 Cookie。', true)
+            return false
+        }
         const info = res.data.user_info
-        const tokens = res.data.tokens
+        const tokens = Array.isArray(res.data.tokens) ? res.data.tokens : []
         const accountId = info?.aid || info?.uid || info?.account_id
-        const token = Array.isArray(tokens) && tokens.find(item =>
-            item?.name === 'stoken' || item?.name === 'stoken_v2'
-        )?.token
+        const explicit = tokens.find(item => item && (Number(item.token_type) === 1 || /^stoken(?:_v2)?$/i.test(item.name)))?.token
+        const [single] = tokens
+        const token = explicit || (tokens.length === 1 && single?.token_type == null && !single?.name
+            && /^v2_/.test(single?.token) ? single.token : undefined)
+        if (!token || !info?.mid || !accountId) {
+            Bot.logger.warn('[米哈游扫码登录] App 确认回包字段 SToken=' + Boolean(token)
+                + ' MID=' + Boolean(info?.mid) + ' 账号ID=' + Boolean(accountId))
+            await this.e.reply('扫码已确认，但米游社未返回完整的 App 凭据。可私聊发送【#网页扫码绑定】绑定游戏角色。', true)
+            return false
+        }
         const credentials = await exchangeV2Credentials(this.user, { token, mid: info?.mid, accountId })
         if (!credentials) {
-            await this.e.reply('扫码已确认，但未能获取完整登录凭据。请重新扫码绑定。', true)
+            await this.e.reply('扫码已确认，但米游社未能换出完整凭据。可私聊发送【#网页扫码绑定】绑定游戏角色。', true)
             return false
         }
         return credentials
@@ -127,44 +165,110 @@ function patchUserModel(text) {
 function addV2Credentials(text) {
   return text + `
 
-export async function exchangeV2Credentials(user, { token, mid, accountId }) {
-    if (!token || !mid || !accountId) return false
-    let login, cookie
+function formatV2Cookie({ ltoken, cookieToken, mid, accountId }) {
+    if (![ltoken, cookieToken, mid, accountId].every(value =>
+        (typeof value === 'string' || typeof value === 'number') && value && !/[;\\r\\n]/.test(value))) return false
+    return [
+        'cookie_token_v2=' + cookieToken,
+        'account_mid_v2=' + mid,
+        'account_id_v2=' + accountId,
+        'ltoken_v2=' + ltoken,
+        'ltmid_v2=' + mid,
+        'ltuid_v2=' + accountId,
+        'account_id=' + accountId,
+        'ltuid=' + accountId,
+        ''
+    ].join(';')
+}
+
+export function readWebQrCookie(response) {
+    const cookies = new Map()
+    for (const line of response.qrCookies ?? []) {
+        const pair = line.split(';', 1)[0]
+        const separator = pair.indexOf('=')
+        if (separator > 0) cookies.set(pair.slice(0, separator).trim(), pair.slice(separator + 1).trim())
+    }
+    const info = response.data?.user_info
+    const fields = {
+        ltoken: cookies.get('ltoken_v2'),
+        cookieToken: cookies.get('cookie_token_v2'),
+        mid: cookies.get('account_mid_v2') || cookies.get('ltmid_v2') || info?.mid,
+        accountId: cookies.get('account_id_v2') || cookies.get('ltuid_v2') || cookies.get('ltuid')
+            || info?.aid || info?.uid || info?.account_id
+    }
+    const cookie = formatV2Cookie(fields)
+    if (!cookie) Bot.logger.warn('[米哈游扫码登录] Web 确认回包字段 LToken=' + Boolean(fields.ltoken)
+        + ' CookieToken=' + Boolean(fields.cookieToken) + ' MID=' + Boolean(fields.mid) + ' 账号ID=' + Boolean(fields.accountId))
+    return cookie
+}
+
+async function exchangeToken(user, token, mid, dstTokenType) {
+    let response
     try {
-        login = await user.getData('exchange', { token, mid, dstTokenType: 2 }, false)
-        if (login?.retcode !== 0 || !login.data?.token?.token) return false
-        cookie = await user.getData('exchange', { token, mid, dstTokenType: 4 }, false)
+        response = await user.getData('exchange', { token, mid, dstTokenType }, false)
     } catch {
+        Bot.logger.warn('[米哈游凭据] 换取 type=' + dstTokenType + ' 时接口异常')
         return false
     }
-    if (cookie?.retcode !== 0 || !cookie.data?.token?.token) return false
-    const ltoken = login.data.token.token
-    const cookieToken = cookie.data.token.token
-    return {
-        cookie: [
-            'cookie_token_v2=' + cookieToken,
-            'account_mid_v2=' + mid,
-            'account_id_v2=' + accountId,
-            'ltoken_v2=' + ltoken,
-            'ltmid_v2=' + mid,
-            'ltuid_v2=' + accountId,
-            'account_id=' + accountId,
-            'ltuid=' + accountId,
-            ''
-        ].join(';'),
-        stoken: 'stoken=' + token + ';stuid=' + accountId + ';mid=' + mid + ';ltoken=' + ltoken + ';'
+    if (response?.retcode === 0 && response.data?.token?.token) return response.data.token.token
+    const code = Number.isInteger(response?.retcode) ? response.retcode : '无'
+    Bot.logger.warn('[米哈游凭据] 换取 type=' + dstTokenType + ' 失败 retcode=' + code)
+    return false
+}
+
+export async function exchangeV2Credentials(user, { token, mid, accountId }) {
+    if (!token || !mid || !accountId) return false
+    const ltoken = await exchangeToken(user, token, mid, 2)
+    if (!ltoken) return false
+    const cookieToken = await exchangeToken(user, token, mid, 4)
+    const cookie = formatV2Cookie({ ltoken, cookieToken, mid, accountId })
+    return cookie && {
+        cookie, stoken: 'stoken=' + token + ';stuid=' + accountId + ';mid=' + mid + ';ltoken=' + ltoken + ';'
     }
 }
 `;
 }
 
+function patchQrApi(text) {
+  text = replace(text, `res.api = type
+		if (type == "loginByPassword") {`, `res.api = type
+		if (type === 'qrCodeQuery' && data.flow === 'web' && res.retcode === 0 && res.data?.status === 'Confirmed') {
+			res.qrCookies = response.headers.raw()['set-cookie'] ?? []
+		}
+		if (type == "loginByPassword") {`);
+  text = replace(text, 'getUrl(type, board, data) {\n', `getUrl(type, board, data) {
+		const webQr = data.flow === 'web'
+		const qrPassport = webQr ? 'https://passport-api.miyoushe.com' : mys.pass_api
+		const qrChannel = webQr ? 'web' : 'app'
+`);
+  text = replaceSection(text, '\t\t\tqrCodeLogin: {', '\t\t\texchange: {', `
+			qrCodeLogin: {
+				url: qrPassport + '/account/ma-cn-passport/' + qrChannel + '/createQRLogin',
+				body: {},
+				types: webQr ? 'qrWeb' : 'pass'
+			},
+			qrCodeQuery: {
+				url: qrPassport + '/account/ma-cn-passport/' + qrChannel + '/queryQRLoginStatus',
+				body: { ticket: data.ticket },
+				types: webQr ? 'qrWeb' : 'pass'
+			},
+`.slice(1));
+  return replace(text, '\t\t\tcase "pass":', `			case 'qrWeb':
+				return {
+					'Content-Type': 'application/json',
+					'x-rpc-app_id': 'bll8iq97cem8',
+					'x-rpc-client_type': '4',
+					'x-rpc-device_id': DEVICE_ID
+				}
+			case "pass":`);
+}
+
 const patches = {
-  'apps/mhyTopUpLogin.js': input => replace(input.toString('utf8'), 'await bindStoken(e, \'1\')',
-    'await bindStoken(e, \'1\', res.cookie?.startsWith("cookie_token_v2=") ? res.cookie : undefined)'),
+  'apps/mhyTopUpLogin.js': input => patchBindingApp(input.toString('utf8').replaceAll('\r\n', '\n')),
   'apps/user.js': input => patchUserApp(patchGachaProgress(input).toString('utf8').replaceAll('\r\n', '\n')),
   'model/mhyTopUpLogin.js': input => patchQrModel(patchQrLogSource('model/mhyTopUpLogin.js', input).toString('utf8').replaceAll('\r\n', '\n')),
   'model/user.js': input => patchUserModel(input.toString('utf8').replaceAll('\r\n', '\n')),
-  'model/mys/mihoyoApi.js': input => patchQrLogSource('model/mys/mihoyoApi.js', input),
+  'model/mys/mihoyoApi.js': input => patchQrApi(patchQrLogSource('model/mys/mihoyoApi.js', input).toString('utf8').replaceAll('\r\n', '\n')),
   'model/mys/mysTool.js': input => addV2Credentials(input.toString('utf8'))
 };
 
