@@ -8,9 +8,14 @@ export const qrLogSources = {
   'model/mhyTopUpLogin.js': 'fe87c3525b2647a95d0bc865851d371cbabce6c877fa2aa5ee8e2b509075775a',
   'model/mys/mihoyoApi.js': '27953c219d709fbdb24d2afa7dbd511987b00a17b10b93cfb5e92e4d12fb7ad7'
 };
+const updatedQrLogSources = {
+  'model/mhyTopUpLogin.js': '0599930a1f358cbc9b3c1a3a35ea58bf600ba17eb093e0646e1dff7c913a0d24',
+  'model/mys/mihoyoApi.js': '561bc2b4433970527d4bc5491e0a91e8ac51bac1e22a21d753159016b4750cc9'
+};
 
 export function patchQrLogSource(file, input) {
-  if (!qrLogSources[file] || createHash('sha256').update(input).digest('hex') !== qrLogSources[file]) throw new Error(`Unexpected Xiaoyao source: ${file}`);
+  const hash = createHash('sha256').update(input).digest('hex');
+  if (hash !== qrLogSources[file] && hash !== updatedQrLogSources[file]) throw new Error(`Unexpected Xiaoyao source: ${file}`);
   let output = input.toString('utf8');
   if (file === 'model/mhyTopUpLogin.js') {
     let count = 0;

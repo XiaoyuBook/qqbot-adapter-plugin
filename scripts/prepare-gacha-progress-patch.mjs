@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 
 export const gachaProgressSourceHash = '391aec44ef46f34c42d7085581b063a83061f0bfe0882cfd035ff859857b5ced';
 export function patchGachaProgress(input) {
-  if (createHash('sha256').update(input).digest('hex') !== gachaProgressSourceHash) throw new Error('Unexpected Xiaoyao gacha handler source');
+  const hash = createHash('sha256').update(input).digest('hex');
+  if (hash !== gachaProgressSourceHash && hash !== '99e0c426f20fc09e1b3b32582b194922d86fcbf2b77e5e9484be276f1b21959e') throw new Error('Unexpected Xiaoyao gacha handler source');
   const text = input.toString('utf8'), eol = text.includes('\r\n') ? '\r\n' : '\n';
   const start = text.indexOf('export async function gclog(e) {');
   const end = text.indexOf('async function getAuthKey(', start);

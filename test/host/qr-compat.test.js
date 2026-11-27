@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import vm from 'node:vm';
 import lodash from 'lodash';
 import moment from 'moment';
@@ -7,8 +8,9 @@ import { segment } from 'icqq';
 import { harness, source } from './harness.js';
 import { payload, png } from '../helpers.js';
 import { patchQrLogSource } from '../../scripts/prepare-qr-log-patch.mjs';
+import { patchXiaoyaoQr } from '../../scripts/prepare-xiaoyao-qr-patch.mjs';
 
-async function qrModules({ event, timers, logs, Model, renders = [] }) {
+async function qrModules({ timers, logs, Model, renders = [], gsCfg = {} }) {
   const redisData = new Map();
   const context = vm.createContext({ Buffer, console, segment, process: { cwd: () => '/isolated' }, Bot: { logger: { mark: value => logs.push(value) } }, redis: { get: async key => redisData.get(key) ?? null, set: async (key, value) => redisData.set(key, value), del: async key => redisData.delete(key) }, setTimeout: callback => { timers.push(callback); return timers.length; } });
   const cache = new Map();
@@ -23,9 +25,13 @@ async function qrModules({ event, timers, logs, Model, renders = [] }) {
       if (specifier === 'lodash') return synthetic('lodash', { default: lodash });
       if (specifier === 'moment') return synthetic('moment', { default: moment });
       if (specifier.endsWith('/Changelog.js')) return synthetic('version', { isV3: true, currentVersion: 'test', yunzaiVersion: '3.1.3' });
-      if (specifier.endsWith('/index.js')) return synthetic('cfg', { Cfg: { get: () => 0, scale: () => '' } });
+      if (specifier.endsWith('/index.js')) return synthetic('cfg', { Cfg: { get: () => 0, scale: () => '' }, Data: {} });
       if (specifier.endsWith('/Common.js')) return load('components/Common.js');
       if (specifier.endsWith('/mys/utils.js')) return load('model/mys/utils.js');
+      if (specifier.endsWith('/mys/mysTool.js')) return loadPatched('model/mys/mysTool.js');
+      if (specifier.endsWith('gsCfg.js')) return synthetic('gsCfg', { default: { getfileYaml: () => ({}), ...gsCfg } });
+      if (['fs', 'node:fs', 'yaml', '../model/mys/mihoyoApi.js'].includes(specifier)) return synthetic(specifier, { default: {} });
+      if (specifier === '../model/user.js') return synthetic('user-model', { default: Model });
       if (specifier === '../components/Data.js') return synthetic('data', { default: { createDir() {} } });
       if (specifier.endsWith('/lib/puppeteer/puppeteer.js')) {
         if (cache.has('miao-renderer')) return cache.get('miao-renderer');
@@ -43,7 +49,8 @@ async function qrModules({ event, timers, logs, Model, renders = [] }) {
     });
     await module.evaluate(); return module;
   }
-  return { context, load, event };
+  const loadPatched = file => load(file, input => patchXiaoyaoQr(file, Buffer.from(input)).toString('utf8'));
+  return { load, loadPatched };
 }
 
 for (const scope of ['c2c', 'group']) test(`actual ${scope} QR handler, renderer wrappers and delayed recall retain QR through real Miao`, async t => {
@@ -54,7 +61,7 @@ for (const scope of ['c2c', 'group']) test(`actual ${scope} QR handler, renderer
     async GetQrCode() { return false; }
   }
   const modules = await qrModules({ timers, logs, renders, Model: FakeMys });
-  const app = await modules.load('apps/mhyTopUpLogin.js');
+  const app = await modules.loadPatched('apps/mhyTopUpLogin.js');
   const renderer = await modules.load('adapter/render.js');
   let runs = 0;
   class QRProbe extends f.Plugin {
@@ -80,24 +87,126 @@ for (const scope of ['c2c', 'group']) test(`actual ${scope} QR handler, renderer
   assert.equal(f.api.calls.some(call => call.method === 'DELETE'), true);
 });
 
-test('two-line QR log sanitization preserves token result without logging credentials', async () => {
-  const logs = [], timers = []; let count = 0;
-  const fakeSecret = 'FAKE_QR_TOKEN_NEVER_PRINT';
+const secret = 'v2_FAKE_QR_TOKEN_NEVER_PRINT';
+const loginToken = 'v2_FAKE_LTOKEN';
+const cookieToken = 'v2_FAKE_COOKIE';
+const accountId = '24680';
+const mid = 'FAKE_MID';
+const parseCookie = value => Object.fromEntries(value.split(';').filter(Boolean).map(pair => {
+  const separator = pair.indexOf('=');
+  return [pair.slice(0, separator), pair.slice(separator + 1)];
+}));
+
+async function finishQrSession({ failCookie = false, missingAccount = false } = {}) {
+  const logs = [], timers = [], replies = [], exchanges = [];
+  let count = 0;
   class User {
-    async getData(action) {
-      if (action === 'qrCodeQuery') return { data: ++count === 1 ? { status: 'Scanned', debug: fakeSecret } : { status: 'Confirmed', user_info: { aid: 'test-aid', mid: 'test-mid' }, tokens: [{ name: 'stoken_v2', token: fakeSecret }] } };
-      if (action === 'bbsGetCookie') return { data: { cookie_token: 'FAKE_COOKIE' } };
+    async getData(action, data, useStoredCookie) {
+      if (action === 'qrCodeQuery') return { data: ++count === 1
+        ? { status: 'Scanned', debug: secret }
+        : { status: 'Confirmed', user_info: missingAccount ? undefined : { aid: accountId, mid }, tokens: [{ name: 'stoken_v2', token: secret }] } };
+      if (action === 'exchange') {
+        assert.equal(useStoredCookie, false);
+        exchanges.push(data.dstTokenType);
+        assert.equal(data.token, secret);
+        assert.equal(data.mid, mid);
+        if (failCookie && data.dstTokenType === 4) return { retcode: -100, data: { token: { token: 'REJECTED' } } };
+        return { retcode: 0, data: { token: { token: data.dstTokenType === 2 ? loginToken : cookieToken } } };
+      }
       throw new Error('Unexpected request');
     }
   }
   const modules = await qrModules({ timers, logs, Model: User });
-  const mod = await modules.load('model/mhyTopUpLogin.js', input => patchQrLogSource('model/mhyTopUpLogin.js', Buffer.from(input)).toString('utf8'));
-  const session = new mod.namespace.default({ user_id: 'test-user', reply: async () => {} });
+  const mod = await modules.loadPatched('model/mhyTopUpLogin.js');
+  const session = new mod.namespace.default({ user_id: 'test-user', reply: async message => replies.push(message) });
   const pending = session.GetQrCode('FAKE_TICKET');
   for (let i = 0; i < 30; i++) { while (timers.length) timers.shift()(); await Promise.resolve(); }
-  const result = await pending;
-  assert.equal(result.stoken.includes(fakeSecret), true); assert.equal(logs.length, 2);
-  assert.equal(logs.join('\n').includes(fakeSecret), false); assert.equal(logs.join('\n').includes('FAKE_COOKIE'), false);
+  return { result: await pending, logs, exchanges, replies };
+}
+
+test('confirmed QR exchanges separate v2 credentials and logs only status', async () => {
+  const { result, logs, exchanges } = await finishQrSession();
+  assert.deepEqual(exchanges, [2, 4]);
+  assert.deepEqual(parseCookie(result.stoken), { stoken: secret, stuid: accountId, mid, ltoken: loginToken });
+  assert.deepEqual(parseCookie(result.cookie), {
+    cookie_token_v2: cookieToken, account_mid_v2: mid, account_id_v2: accountId,
+    ltoken_v2: loginToken, ltmid_v2: mid, ltuid_v2: accountId, account_id: accountId, ltuid: accountId
+  });
+  assert.equal(logs.length, 2);
+  for (const value of [secret, loginToken, cookieToken]) assert.equal(logs.join('\n').includes(value), false);
+});
+
+test('QR rejects incomplete account info and unsuccessful exchanges before binding', async () => {
+  for (const [options, exchanges] of [[{ missingAccount: true }, []], [{ failCookie: true }, [2, 4]]]) {
+    const observed = await finishQrSession(options);
+    assert.equal(observed.result, false);
+    assert.deepEqual(observed.exchanges, exchanges);
+    assert.match(observed.replies.at(-1), /未能获取完整登录凭据/);
+  }
+});
+
+test('binding queries both games with the exchanged cookie and saves roles under the existing user ID', async () => {
+  const { result } = await finishQrSession();
+  const calls = [], saves = [], replies = [];
+  class User {
+    constructor(event) { this.e = event; }
+    async cookie() {}
+    getDataList(game) { return [{ game }]; }
+    async getData(action, data) {
+      assert.equal(action, 'userGameInfo');
+      assert.equal(this.e.cookie, result.cookie);
+      calls.push(data.game);
+      if (data.game === '原神') {
+        return { retcode: 0, data: { list: [{ game_uid: '123456789', region_name: '天空岛', region: 'cn_gf01' }] } };
+      }
+      return { retcode: 0, data: {} };
+    }
+  }
+  const modules = await qrModules({
+    timers: [], logs: [], Model: User, gsCfg: { saveBingStoken: (id, data) => saves.push({ id, data }) }
+  });
+  const model = await modules.loadPatched('model/user.js');
+  User.prototype.seachUid = model.namespace.default.prototype.seachUid;
+  const app = await modules.loadPatched('apps/user.js');
+  const event = { user_id: '10001', isPrivate: true, msg: result.stoken, reply: async message => replies.push(message) };
+  await app.namespace.bindStoken(event, '1', result.cookie);
+  assert.deepEqual(calls, ['崩坏星穹铁道', '原神']);
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].id, '10001');
+  assert.equal(saves[0].data['123456789'].stoken, secret);
+  assert.equal(saves[0].data['123456789'].ltoken, loginToken);
+  assert.match(replies.at(-1), /stoken绑定成功/);
+});
+
+test('private cookie refresh uses v2 fields for QR accounts and retains the legacy request for v1 accounts', async () => {
+  const calls = [], replies = [];
+  const v2Account = { uid: '123456789', stuid: accountId, stoken: secret, mid };
+  const legacyAccount = { uid: '234567890', stuid: '35790', stoken: 'FAKE_LEGACY_STOKEN', ltoken: 'FAKE_LEGACY_LTOKEN' };
+  class User {
+    async getData(action, data) {
+      calls.push([action, data.dstTokenType]);
+      if (action === 'exchange') {
+        return { retcode: 0, data: { token: { token: data.dstTokenType === 2 ? loginToken : cookieToken } } };
+      }
+      assert.equal(action, 'bbsGetCookie');
+      return { retcode: 0, data: { cookie_token: 'FAKE_LEGACY_COOKIE' } };
+    }
+  }
+  const modules = await qrModules({
+    timers: [], logs: [], Model: User,
+    gsCfg: { getUserStoken: () => ({ v2Account, duplicate: { ...v2Account, uid: '345678901' }, legacyAccount }) }
+  });
+  const app = await modules.loadPatched('apps/user.js');
+  const event = {
+    user_id: '10001', isPrivate: true, msg: '#获取ck',
+    friend: { makeForwardMsg: async messages => messages.map(item => item.message) },
+    reply: async messages => replies.push(...messages)
+  };
+  await app.namespace.updCookie(event);
+  assert.deepEqual(calls, [['exchange', 2], ['exchange', 4], ['bbsGetCookie', undefined]]);
+  assert.equal(parseCookie(replies[1]).ltoken_v2, loginToken);
+  assert.equal(parseCookie(replies[1]).cookie_token_v2, cookieToken);
+  assert.equal(parseCookie(replies[3]).cookie_token, 'FAKE_LEGACY_COOKIE');
 });
 
 test('actual request layer never logs credentials in network errors or rejected requests', async () => {
@@ -106,10 +215,10 @@ test('actual request layer never logs credentials in network errors or rejected 
   const log = { error: value => logs.push(value), debug: value => logs.push(value) };
   const context = vm.createContext({ Buffer, process: { cwd: () => '/isolated' }, logger: log, Bot: { logger: log } });
   const dependencies = {
-    './utils.js': { default: { randomString: () => 'TEST_DEVICE' } },
+    './utils.js': { default: { randomString: () => 'TEST_DEVICE', getServer: () => 'cn_gf01' } },
     md5: { default: () => 'test-md5' }, lodash: { default: lodash }, fs: { default: {} }, yaml: { default: {} },
     '../../components/index.js': { Data: {} }, '../gsCfg.js': { default: {} }, '../../components/Changelog.js': { isV3: true },
-    './mysTool.js': { default: {} }, crypto: { default: {} },
+    './mysTool.js': { default: { pass_api: 'https://example.test', passVersion: 'test-sdk' } }, crypto: { default: crypto },
     'node-fetch': { default: async () => {
       if (rejectNetwork) throw new Error(`https://example.test/?stoken=${fakeSecret}`);
       return { ok: true, text: async () => JSON.stringify({ retcode: -1, data: fakeSecret }) };
@@ -124,6 +233,12 @@ test('actual request layer never logs credentials in network errors or rejected 
   });
   await module.evaluate();
   const api = Object.create(module.namespace.default.prototype);
+  api.apiMap = {};
+  api.e = { uid: '123456789' };
+  const route = api.getUrl('exchange', undefined, { dstTokenType: 4, token: fakeSecret, mid });
+  assert.equal(route.url, 'https://example.test/account/ma-cn-session/app/exchange');
+  assert.deepEqual(JSON.parse(route.body), { dst_token_type: 4, src_token: { token: fakeSecret, token_type: 1 }, mid });
+  assert.equal(route.headers['x-rpc-sdk_version'], 'test-sdk');
   Object.assign(api, { e: { uid: 'test-uid' }, getBody: () => ({}), getAgent: async () => null, getUrl: () => ({ url: `https://example.test/?stoken=${fakeSecret}`, headers: { Cookie: fakeSecret }, body: fakeSecret }) });
   assert.equal(await api.getData('qrCodeQuery'), false);
   rejectNetwork = false;

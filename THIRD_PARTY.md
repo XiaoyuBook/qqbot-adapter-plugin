@@ -12,7 +12,7 @@
 | [Miao-Yunzai](https://github.com/yoimiya-kokomi/Miao-Yunzai/tree/354b806102f43cb5a216e8e2418b57278246fdb2) | 3.1.3；GPL-3.0 | 目标宿主实际接口；测试时从固定公开提交/本地快照载入，校验 SHA256。可选结果导航迁移只保存两文件的带校验修复配方，不分发第三方源文件 |
 | [qiannqq/napcat-adapter](https://github.com/qiannqq/napcat-adapter/tree/4310237a7ff1bafd6531e09400ebc7e11225343f) | package 1.0.0；GPL-3.0 | 测试实际 BotInit/dealEvent 方法；不修改生产适配器 |
 | [Guoba-Plugin](https://github.com/guoba-yunzai/guoba-plugin/tree/eab9cb27c0a4af105307568a84fee33ba6413b95) | 核查 guoba.support.js、IPluginService 和 Result 接口 | 兼容 supportGuoba 的 schema、getConfigData、setConfigData/Result 契约，不复制实现；页面行为需要单独验收 |
-| [Ctrlcvs/xiaoyao-cvs-plugin](https://github.com/ctrlcvs/xiaoyao-cvs-plugin/tree/e7ab3e8b276a11680beb47d0c5517f6e0a4c2022) | 来源 cnb.cool/tar/xiaoyao-cvs-plugin；LICENSE GPLv3；固定提交源码及 SHA256 已核查 | 隔离执行实际扫码应用、Common.render、延时撤回辅助函数；测试源码只在忽略的缓存中。两处扫码状态日志补丁保留上游许可，未复制为适配器产品源码 |
+| [Ctrlcvs/xiaoyao-cvs-plugin](https://github.com/ctrlcvs/xiaoyao-cvs-plugin/tree/d3ebd609b1ec235731538562ffd937fd33f77dee) | GPL-3.0；固定提交源码及 SHA256 已核查 | 隔离执行实际扫码、凭据交换、角色绑定、Cookie 刷新及图片回复。仓库保存带校验的兼容补丁生成脚本，生成的插件文件保留上游许可 |
 | [yenai-plugin](https://gitee.com/yeyang52/yenai-plugin) | 公开源码快照 package 2.0.0、GPL-3.0；目录没有独立 Git 元数据，逐文件 SHA256 固定于 test/host/yenai-manifest.json | 执行实际群管应用、模型及权限检查；适配器仅保存带校验的三文件修复配方，第三方源文件保留上游许可与其他已有修复。原始源码只在忽略的测试缓存中 |
 
 宿主/NapCat 测试源码只存放在被 Git 忽略的 `.verification-cache`，不进入产品发布清单或本仓库提交。`test/host/manifest.json` 保存来源、固定提交和校验值。后续若决定复制、修改或分发第三方代码，应单独保留其版权、完整许可及相应源码义务；当前不能因为“参考”而假定允许任意复制。
