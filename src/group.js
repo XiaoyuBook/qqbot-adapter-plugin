@@ -1,4 +1,3 @@
-import { identity } from './identity.js';
 import { validOpenid } from './config.js';
 import { AdapterError } from './errors.js';
 
@@ -9,9 +8,9 @@ export function boundedString(value, max = 2048, empty = false) {
 }
 export function role(value) { return ['member', 'admin', 'owner'].includes(value) ? value : 'member'; }
 export class GroupOperations {
-  constructor(registry, target) { registry.checkTarget('group', target); this.registry = registry; this.target = target; this.id = identity(registry.config.appId, 'group', target); }
+  constructor(registry, target) { registry.checkTarget('group', target); this.registry = registry; this.target = target; this.id = registry.groupId(target); }
   memberId(value) {
-    if (value === this.registry.id) {
+    if (value === this.registry.id || value === this.registry.legacyId) {
       const own = this.registry.groupStates.get(this.target)?.value?.member_openid;
       if (!validOpenid(own)) invalid();
       return own;

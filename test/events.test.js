@@ -1,9 +1,52 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { EventDeduplicator } from '../src/events.js';
 import { AccountRegistry } from '../src/accounts.js';
 import { AdapterController } from '../src/controller.js';
+import { ConfigStore } from '../src/config.js';
+import { hostGroupId } from '../src/identity.js';
 import { fixture, payload, host, config, fakeApi } from './helpers.js';
+
+test('host aliases work with paired IDs, persist across restart and accept old routes', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'qqbot-host-alias-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = new ConfigStore(directory);
+  await store.save({ appId: '123456', appSecret: 'FAKE', enabled: true, hostIdAliases: true, allowProactive: true, receiveGroupNotices: true });
+  const bot = host();
+  const controller = new AdapterController({ store, host: bot, apiFactory: fakeApi, transportFactory: options => ({
+    start() { options.onStatus({ state: 'online' }); }, stop() { options.onStatus({ state: 'stopped' }); }
+  }) });
+  t.after(() => controller.stop());
+  await controller.start();
+  const active = controller.active;
+  const [event, second] = await Promise.all([
+    active.mapper.dispatch(payload()),
+    active.mapper.dispatch(payload('group', { id: 'second-trigger' }))
+  ]);
+  const [group, account] = (event.group_id + ':' + event.self_id).split(':');
+  assert.match(group, /^qbg-[a-f0-9]{32}$/);
+  assert.match(account, /^qba-[a-f0-9]{32}$/);
+  assert.equal(second.group_id, group);
+  assert.equal(event.user_id, 'qqbot:123456:group-user:12345678901234567890123456789012');
+  assert.equal(event.group.group_id, group);
+  assert.equal(event.member.group.group_id, group);
+  assert.deepEqual(await store.readObservedGroups('123456'), ['group-openid']);
+  assert.deepEqual(bot.adapter, [account]);
+  assert.equal(bot['qqbot:123456'], bot[account]);
+  await controller.reload();
+  assert.ok((await bot[account].pickGroup(group).sendMsg('scheduled')).message_id);
+  assert.ok((await bot['qqbot:123456'].pickGroup('qqbot:123456:group:group-openid').sendMsg('legacy')).message_id);
+  assert.ok(controller.active.api.calls.every(call => call.route === '/v2/groups/group-openid/messages' && call.body.msg_id === undefined));
+  assert.throws(() => bot[account].pickGroup(hostGroupId(config({ hostIdAliases: true }), 'unknown')), { code: 'UNSUPPORTED_API' });
+
+  await controller.active.mapper.dispatch({ t: 'GROUP_DEL_ROBOT', id: 'removed', d: { group_openid: 'group-openid', op_member_openid: 'operator', timestamp: Math.floor(Date.now() / 1000) } });
+  await controller.reload();
+  assert.deepEqual(await store.readObservedGroups('123456'), []);
+  assert.throws(() => bot[account].pickGroup(group), { code: 'UNSUPPORTED_API' });
+});
 
 test('group @ maps namespaced IDs, sender, member and reply, exactly one root dispatch', async () => {
   const f = fixture(); const names = []; const emit = f.bot.emit.bind(f.bot); f.bot.emit = (name, e) => { names.push(name); return emit(name, e); };

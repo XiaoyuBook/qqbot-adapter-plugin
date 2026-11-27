@@ -52,7 +52,9 @@ export class AdapterController {
   async #start() {
     const { config, appSecret } = await this.store.read();
     if (!config.enabled) { this.status = { state: 'disabled' }; return; }
-    const registry = new AccountRegistry(this.host, config, { logger: this.logger, getMasterQQ: this.getMasterQQ });
+    const observedGroups = config.hostIdAliases ? await this.store.readObservedGroups(config.appId) : [];
+    const registry = new AccountRegistry(this.host, config, { logger: this.logger, getMasterQQ: this.getMasterQQ, observedGroups,
+      saveObservedGroup: (target, observed) => this.store.saveObservedGroup(config.appId, target, observed) });
     let api;
     try {
       registry.register();

@@ -21,7 +21,7 @@
 | `account.pickGroup(groupId)` | 已观察群的联系人，`info.group_id` 和 `group_id` 可读 | 只接受本账号群标识；未知群拒绝，不推断数字 QQ 群号 | 群探针实际取联系人并发送、消费回执；旧事件联系人不因新事件改变路由 |
 | `account.pickFriend(userId)` / `pickUser` | 已观察 C2C 好友联系人，保留字符串 ID | 群成员 OpenID 不能用于推断 C2C 身份 | C2C 探针及跨场景拒绝测试；私聊 `getInfo/getSimpleInfo` 返回已观察资料副本 |
 | `group.pickMember(userId)` / `account.pickMember(groupId,userId)` | 群成员联系人；`member.group` 指向群联系人，`info.group_id` 正确 | 群；成员的 `sendMsg` 不能代替官方不支持的“群成员转私聊” | **修复缺失的群归属**；成员资料/权限依缓存或官方查询。群探针与已有群管合同覆盖 |
-| `account.getGroupList/getFriendList()` | Promise → Map 副本；`getGroupMap/getFriendMap()` 为同步 Map 副本 | **仅本进程观察到的联系人**，不是完整平台列表；重载后重新积累 | **替换未实现占位**；记录补 `uin`，群记录补 `group_name`；可遍历后用 `Bot[info.uin]` 路由。清空返回 Map 不会清空内部 Map |
+| `account.getGroupList/getFriendList()` | Promise → Map 副本；`getGroupMap/getFriendMap()` 为同步 Map 副本 | 范围为已观察联系人；启用别名时，从私有记录恢复已观察群 | 记录补 `uin`，群记录补 `group_name`；可遍历后用 `Bot[info.uin]` 路由。清空返回 Map 不会清空内部 Map |
 | 可选方法探测，如 `if (contact.getAvatarUrl)` | 实现存在才暴露，调用方可走自己的替代方案 | 未实现的历史、头像、文件 URL、戳一戳、改名片等不挂假函数；账号 `getMsg/setGroupAdmin/...` 同理 | **移除通用抛错占位**；探针断言缺省，原神探索度业务回归继续通过 |
 | `group.muteAll` / `account.setGroupWholeBan` | 明确拒绝 `GROUP_WHOLE_MUTE_UNSUPPORTED` | 既有群管调用的明确拒绝入口，不能作为可选能力探测；不以批量禁言伪造全员禁言 | 已声明的受限兼容入口；见 [群管范围](GROUP-ADMIN.md) |
 | `e.reply(message,quote?,extra?)` | 成功回执；默认零成功段失败为 `false`，部分成功返回带成功 ID 的回执 | 非空文本、已支持元素、元素数组及本适配器转发构造；群与 C2C | **修复部分发送丢回执**。真实宿主两参包装后第三参仍由异步上下文传递 |

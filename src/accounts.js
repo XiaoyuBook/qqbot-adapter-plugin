@@ -1,9 +1,9 @@
 import { pluginVersion } from './metadata.js';
-import { accountId, identity, UserIdentities, isMaster } from './identity.js';
+import { accountId, hostAccountId, hostGroupId, UserIdentities, isMaster } from './identity.js';
 import { hostMasterQQ } from './host-masters.js';
 import { AdapterError, logFailure, safeError } from './errors.js';
 import { makeForwardMsg } from './forward.js';
-import { validOpenid } from './config.js';
+import { observedGroupLimit, validOpenid } from './config.js';
 import { eventContext } from './context.js';
 import { GroupOperations, boundedString } from './group.js';
 import { PassiveReply } from './reply.js';
@@ -27,11 +27,15 @@ export function contact(info, sendMsg = () => { throw new AdapterError('PASSIVE_
 }
 
 export class AccountRegistry {
-  constructor(host, config, { now = Date.now, logger = globalThis.logger, timers = globalThis, segment = globalThis.segment, sleep, getMasterQQ = hostMasterQQ } = {}) {
+  #groupAliases = new Map();
+  #groupChanges = Promise.resolve();
+  constructor(host, config, { now = Date.now, logger = globalThis.logger, timers = globalThis, segment = globalThis.segment, sleep, getMasterQQ = hostMasterQQ, observedGroups = [], saveObservedGroup = async () => {} } = {}) {
     if (!host || typeof host.emit !== 'function' || Array.isArray(host.uin)) throw new AdapterError('HOST_UNSUPPORTED');
     this.host = host;
     this.config = config;
-    this.id = accountId(config.appId);
+    this.id = hostAccountId(config);
+    this.legacyId = accountId(config.appId);
+    this.saveObservedGroup = saveObservedGroup;
     this.identities = new UserIdentities(config.appId, { ...config.userIdMappings, ...config.masterUserMappings });
     this.getMasterQQ = getMasterQQ;
     this.online = false;
@@ -73,6 +77,9 @@ export class AccountRegistry {
     };
     this.account.sendPrivateMsg = (id, ...args) => this.send('c2c', this.openid(id, 'c2c-user'), ...args);
     this.account.sendGroupMsg = (id, ...args) => this.send('group', this.openid(id, 'group'), ...args);
+    for (const target of observedGroups) {
+      if (config.receiveGroup && this.config.hostIdAliases && (!config.allowedGroupOpenids.length || config.allowedGroupOpenids.includes(target))) this.#restoreGroup(target);
+    }
   }
   bindApi(api) {
     this.api = api;
@@ -89,11 +96,37 @@ export class AccountRegistry {
   }
   openid(id, kind) {
     if (kind === 'group-user' || kind === 'c2c-user') return this.identities.openid(id, kind);
-    const prefix = `${this.id}:${kind}:`;
+    if (kind === 'group' && this.#groupAliases.has(id)) return this.#groupAliases.get(id);
+    const prefix = `${this.legacyId}:${kind}:`;
     if (typeof id !== 'string' || !id.startsWith(prefix) || !validOpenid(id.slice(prefix.length))) throw new AdapterError('OPERATION_INVALID');
     return id.slice(prefix.length);
   }
   userId(kind, openid) { return this.identities.userId(kind, openid); }
+  groupId(target) { return hostGroupId(this.config, target); }
+  #restoreGroup(target) {
+    const id = this.groupId(target);
+    if (this.#groupAliases.size >= observedGroupLimit) this.#groupAliases.delete(this.#groupAliases.keys().next().value);
+    this.#groupAliases.set(id, target);
+    this.observe(this.account.gl, id, { group_id: id, name: 'QQBot 群' });
+  }
+  trackGroup(target, observed = true) {
+    if (!this.config.hostIdAliases) return;
+    const id = this.groupId(target);
+    const update = this.#groupChanges.then(async () => {
+      if (this.abort.signal.aborted || this.#groupAliases.has(id) === observed) return;
+      await this.saveObservedGroup(target, observed);
+      if (this.abort.signal.aborted) return;
+      if (observed) this.#restoreGroup(target);
+      else {
+        this.#groupAliases.delete(id);
+        this.account.gl.delete(id);
+        this.account.gml.delete(id);
+        this.groupStates.delete(target);
+      }
+    });
+    this.#groupChanges = update.catch(() => {});
+    return update;
+  }
   isMaster(scope, openid) { return isMaster(this.config, scope, openid, this.getMasterQQ()); }
   group(target) { return new GroupOperations(this, target); }
   currentContext() { const current = eventContext.getStore(); return current?.registry === this ? current : null; }
@@ -101,7 +134,7 @@ export class AccountRegistry {
     if (!this.online) return;
     if (!this.groupStates.has(target) && this.groupStates.size >= 1000) this.groupStates.delete(this.groupStates.keys().next().value);
     this.groupStates.set(target, { value: { member_openid: data.member_openid, member_role: data.member_role }, expiresAt: this.now() + 60000 });
-    const groupId = identity(this.config.appId, 'group', target), userId = this.userId('group-user', data.member_openid);
+    const groupId = this.groupId(target), userId = this.userId('group-user', data.member_openid);
     this.observeMember(groupId, userId, { user_id: userId, nickname: this.account.nickname, card: this.account.nickname, role: data.member_role, is_admin: ['admin', 'owner'].includes(data.member_role), is_owner: data.member_role === 'owner' });
   }
   async ensureGroupState(target) {
@@ -131,7 +164,7 @@ export class AccountRegistry {
     const current = this.context(scope, target);
     if (current?.reply) return current.reply.send(...args);
     if (!this.config.allowProactive) throw new AdapterError('PASSIVE_ONLY');
-    if (!(scope === 'group' ? this.account.gl : this.account.fl).has(scope === 'group' ? identity(this.config.appId, 'group', target) : this.userId('c2c-user', target))) throw new AdapterError('MESSAGE_UNKNOWN');
+    if (!(scope === 'group' ? this.account.gl : this.account.fl).has(scope === 'group' ? this.groupId(target) : this.userId('c2c-user', target))) throw new AdapterError('MESSAGE_UNKNOWN');
     this.checkOnline();
     return new PassiveReply({ registry: this, api: this.api, config: this.config, scope, target, proactive: true, online: () => this.online, logger: this.logger, now: this.now }).send(...args);
   }
@@ -224,13 +257,14 @@ export class AccountRegistry {
   #pick(id, kind, list) {
     let openid;
     try { openid = this.openid(id, kind); } catch { throw new AdapterError('UNSUPPORTED_API'); }
-    const key = kind === 'group' ? identity(this.config.appId, kind, openid) : this.userId(kind, openid);
+    const key = kind === 'group' ? this.groupId(openid) : this.userId(kind, openid);
     if (!list.has(key)) throw new AdapterError('UNSUPPORTED_API');
     return this.contact(kind === 'group' ? 'group' : 'c2c', openid, list.get(key));
   }
   register() {
-    if (this.host[this.id] && this.host[this.id] !== this.account) throw new AdapterError('ACCOUNT_COLLISION');
+    if ([this.id, this.legacyId].some(id => this.host[id] && this.host[id] !== this.account)) throw new AdapterError('ACCOUNT_COLLISION');
     this.host[this.id] = this.account;
+    if (this.id !== this.legacyId) Object.defineProperty(this.host, this.legacyId, { value: this.account, configurable: true });
     owners.set(this.account, this);
   }
   setOnline(value) {
@@ -261,6 +295,8 @@ export class AccountRegistry {
     this.groupStates.clear(); this.groupStatePending.clear(); this.groupStateQueries = []; this.groupRequests.close();
     this.setOnline(false);
     if (this.host[this.id] === this.account) delete this.host[this.id];
+    if (this.host[this.legacyId] === this.account) delete this.host[this.legacyId];
+    this.#groupAliases.clear();
     owners.delete(this.account);
     this.account.fl.clear(); this.account.gl.clear(); this.account.gml.clear();
   }

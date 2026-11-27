@@ -6,10 +6,11 @@ import { AdapterError } from './errors.js';
 
 export const pluginRoot = fileURLToPath(new URL('../', import.meta.url));
 export const defaults = Object.freeze(JSON.parse(await fs.readFile(new URL('../config/default.json', import.meta.url), 'utf8')));
-const booleans = ['enabled', 'sandbox', 'receiveGroup', 'receiveC2C', 'receiveGroupMessages', 'receiveGroupNotices', 'groupManagement', 'allowProactive', 'mentionBeforeImage'];
+const booleans = ['enabled', 'sandbox', 'receiveGroup', 'receiveC2C', 'receiveGroupMessages', 'receiveGroupNotices', 'groupManagement', 'allowProactive', 'hostIdAliases', 'mentionBeforeImage'];
 const lists = ['masterGroupOpenids', 'masterC2COpenids', 'allowedGroupOpenids', 'allowedC2COpenids'];
 const ranges = { replyWindowSeconds: [1, 300], c2cReplyWindowSeconds: [1, 3600], maxImageBytes: [1, 209715200], maxMediaBytes: [1, 209715200], requestTimeoutMs: [1000, 120000], reconnectMinMs: [1000, 60000], reconnectMaxMs: [1000, 300000] };
 export const validOpenid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+export const observedGroupLimit = 1000;
 
 export function validateConfig(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AdapterError('CONFIG_INVALID');
@@ -112,6 +113,37 @@ export class ConfigStore {
   async publicData() {
     const { config, appSecret } = await this.read();
     return { ...config, appSecret: '', secretConfigured: Boolean(appSecret) };
+  }
+
+  #groupsFile(appId) {
+    if (typeof appId !== 'string' || !/^\d{1,32}$/.test(appId)) throw new AdapterError('CONFIG_INVALID');
+    return path.join(this.directory, `groups-${appId}.json`);
+  }
+
+  async #readGroups(filename) {
+    const openids = (await readPrivate(filename)) ?? [];
+    if (!Array.isArray(openids) || openids.length > observedGroupLimit || !openids.every(validOpenid) || new Set(openids).size !== openids.length) throw new AdapterError('CONFIG_INVALID');
+    return openids;
+  }
+
+  async readObservedGroups(appId) {
+    await this.#queue;
+    await this.#prepare();
+    return this.#readGroups(this.#groupsFile(appId));
+  }
+
+  saveObservedGroup(appId, openid, observed) {
+    const operation = this.#queue.then(async () => {
+      if (!validOpenid(openid)) throw new AdapterError('CONFIG_INVALID');
+      await this.#prepare();
+      const filename = this.#groupsFile(appId);
+      const existing = await this.#readGroups(filename);
+      if (existing.includes(openid) === observed) return;
+      const openids = observed ? [...existing, openid].slice(-observedGroupLimit) : existing.filter(value => value !== openid);
+      await atomicWrite(filename, openids);
+    });
+    this.#queue = operation.catch(() => {});
+    return operation;
   }
 
   save(patch) { return this.update(() => patch); }

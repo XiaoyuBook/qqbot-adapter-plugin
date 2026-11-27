@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accountId, identity, isMaster } from './identity.js';
+import { accountId, hostAccountId, identity, isMaster } from './identity.js';
 import { validOpenid } from './config.js';
 import { AdapterError } from './errors.js';
 
@@ -16,7 +16,7 @@ export class MasterBindings {
   }
   request(event, config, masters = []) {
     const q = event?.qqbot;
-    if (event?.adapter !== 'QQBot' || event.self_id !== accountId(config.appId) || q?.appId !== config.appId || !['group', 'c2c'].includes(q.scope) || !validOpenid(q.userOpenid)) throw new AdapterError('BINDING_INVALID');
+    if (event?.adapter !== 'QQBot' || event.self_id !== hostAccountId(config) || q?.appId !== config.appId || !['group', 'c2c'].includes(q.scope) || !validOpenid(q.userOpenid)) throw new AdapterError('BINDING_INVALID');
     if (isMaster(config, q.scope, q.userOpenid, masters)) return { authorized: true };
     const principal = identity(config.appId, q.scope === 'group' ? 'group-user' : 'c2c-user', q.userOpenid);
     this.prune();

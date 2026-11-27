@@ -84,13 +84,17 @@ export class EventMapper {
     if (this.now() - createdAt > (scope === 'c2c' ? this.config.c2cReplyWindowSeconds : this.config.replyWindowSeconds) * 1000) return false;
     const key = JSON.stringify([this.config.appId, scope, target, d.id]);
     if (!this.dedup.claim(key)) return false;
+    if (scope === 'group' && this.config.hostIdAliases) {
+      await this.registry.trackGroup(target);
+      if (!this.registry.online) return false;
+    }
     if (scope === 'group' && this.config.groupManagement) {
       await this.registry.ensureGroupState(target);
       if (!this.registry.online) return false;
     }
     const principalId = identity(this.config.appId, scope === 'group' ? 'group-user' : 'c2c-user', openid);
     const userId = this.registry.userId(scope === 'group' ? 'group-user' : 'c2c-user', openid);
-    const groupId = scope === 'group' ? identity(this.config.appId, 'group', target) : undefined;
+    const groupId = scope === 'group' ? this.registry.groupId(target) : undefined;
     const ownIds = new Set([this.platformBotId, this.registry.groupStates.get(target)?.value?.member_openid].filter(validOpenid));
     const incoming = incomingMessage(d, scope);
     const parsed = scope === 'group' ? groupContent(incoming.parts, d.mentions, ownIds, this.registry, payload.t === 'GROUP_AT_MESSAGE_CREATE') : { content: incoming.parts.filter(part => ['text', 'json'].includes(part.type)).map(part => part.type === 'json' ? part.data : part.text).join('\n'), parts: incoming.parts, atBot: false };
@@ -160,8 +164,12 @@ export class EventMapper {
     if (!this.dedup.claim(JSON.stringify([this.config.appId, 'interaction', d.id]))) return false;
     if (allowed.length && !allowed.includes(target)) { await this.api.request('PUT', `/interactions/${encodeURIComponent(d.id)}`, { code: 4 }); return false; }
     await this.api.request('PUT', `/interactions/${encodeURIComponent(d.id)}`, { code: 0 });
+    if (scope === 'group' && this.config.hostIdAliases) {
+      await this.registry.trackGroup(target);
+      if (!this.registry.online) return false;
+    }
     const userId = this.registry.userId(scope === 'group' ? 'group-user' : 'c2c-user', openid);
-    const groupId = scope === 'group' ? identity(this.config.appId, 'group', target) : undefined;
+    const groupId = scope === 'group' ? this.registry.groupId(target) : undefined;
     const resolved = d.data?.resolved ?? {};
     const event = { bot: this.registry.account, self_id: this.registry.id, post_type: 'notice', notice_type: 'qqbot', sub_type: 'button', user_id: userId, ...(groupId ? { group_id: groupId } : {}), time: Math.floor(timestamp / 1000), isGroup: scope === 'group', isPrivate: scope === 'c2c', adapter: 'QQBot', sender: { user_id: userId, nickname: 'QQBot 用户', role: 'member' }, qqbot: { appId: this.config.appId, scope, userOpenid: openid, ...(groupId ? { groupOpenid: target } : {}), interactionId: d.id, eventId: typeof payload.id === 'string' ? payload.id : d.id, buttonId: typeof resolved.button_id === 'string' ? resolved.button_id.slice(0, 256) : '', buttonData: typeof resolved.button_data === 'string' ? resolved.button_data.slice(0, 4096) : '', acknowledged: true, compatibility: [], lastError: null, segment: richSegment } };
     fixMaster(event, () => this.registry.isMaster(scope, openid));
@@ -180,13 +188,18 @@ export class EventMapper {
     const d = payload.d;
     if (!d || !validOpenid(d.group_openid)) throw new AdapterError('EVENT_INVALID');
     const target = d.group_openid, openid = d.member_openid ?? d.op_member_openid;
-    if (!validOpenid(openid)) throw new AdapterError('EVENT_INVALID');
     if (this.config.allowedGroupOpenids.length && !this.config.allowedGroupOpenids.includes(target)) return false;
-    const groupId = identity(this.config.appId, 'group', target), userId = this.registry.userId('group-user', openid);
+    const removing = this.config.hostIdAliases && payload.t === 'GROUP_DEL_ROBOT';
+    if (!removing && !validOpenid(openid)) throw new AdapterError('EVENT_INVALID');
     const timestamp = typeof d.timestamp === 'number' ? d.timestamp * 1000 : Date.parse(d.apply_at);
     if (!Number.isFinite(timestamp) || timestamp > this.now() + 60000 || this.now() - timestamp > 300000) return false;
     if (!this.dedup.claim(JSON.stringify([this.config.appId, payload.t, target, payload.id ?? d.join_request_id ?? `${openid}:${timestamp}`]))) return false;
-    if (this.config.groupManagement) {
+    if (this.config.hostIdAliases) {
+      await this.registry.trackGroup(target, !removing);
+      if (!this.registry.online || !validOpenid(openid)) return false;
+    }
+    const groupId = this.registry.groupId(target), userId = this.registry.userId('group-user', openid);
+    if (this.config.groupManagement && !removing) {
       await this.registry.ensureGroupState(target);
       if (!this.registry.online) return false;
     }
@@ -194,13 +207,14 @@ export class EventMapper {
     const type = payload.t === 'GROUP_MEMBER_ADD' ? 'increase' : payload.t === 'GROUP_MEMBER_REMOVE' ? 'decrease' : 'qqbot';
     const event = { bot: this.registry.account, self_id: this.registry.id, post_type: joining ? 'request' : 'notice', ...(joining ? { request_type: 'group', sub_type: 'add' } : type === 'qqbot' ? { notice_type: 'qqbot', sub_type: payload.t.toLowerCase() } : { notice_type: 'group', sub_type: type }), group_id: groupId, user_id: userId, time: Math.floor(timestamp / 1000), isGroup: true, isPrivate: false, adapter: 'QQBot', sender: { user_id: userId, nickname: typeof d.username === 'string' ? d.username.slice(0, 200) : 'QQBot 用户', role: 'member' }, ...(validOpenid(d.op_member_openid) ? { operator_id: this.registry.userId('group-user', d.op_member_openid) } : {}), qqbot: { appId: this.config.appId, scope: 'group', groupOpenid: target, userOpenid: openid, eventType: payload.t, compatibility: [], lastError: null } };
     fixMaster(event, () => this.registry.isMaster('group', openid));
-    this.registry.observe(this.registry.account.gl, groupId, { group_id: groupId, name: 'QQBot 群' });
+    const groupInfo = { group_id: groupId, name: 'QQBot 群' };
+    if (!removing) this.registry.observe(this.registry.account.gl, groupId, groupInfo);
     let reply;
     if (['GROUP_ADD_ROBOT', 'GROUP_MSG_RECEIVE'].includes(payload.t) && typeof payload.id === 'string' && payload.id.length <= 1024) {
       reply = new PassiveReply({ registry: this.registry, api: this.api, config: this.config, scope: 'group', target, senderId: userId, eventId: payload.id, createdAt: timestamp, online: () => this.registry.online, logger: this.logger, now: this.now, onError: error => { event.qqbot.lastError = error; }, onCompatibility: code => event.qqbot.compatibility.push(code) });
       installReply(event, reply);
     }
-    event.group = this.registry.contact('group', target, this.registry.account.gl.get(groupId), reply);
+    event.group = this.registry.contact('group', target, this.registry.account.gl.get(groupId) ?? groupInfo, reply);
     event.member = event.group.pickMember(userId);
     if (joining) {
       if (typeof d.join_request_id !== 'string' || !d.join_request_id || d.join_request_id.length > 1024) throw new AdapterError('EVENT_INVALID');

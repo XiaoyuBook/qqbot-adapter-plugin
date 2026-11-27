@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { validOpenid } from './config.js';
 import { AdapterError } from './errors.js';
 
@@ -5,6 +6,20 @@ export function accountId(appId) { return `qqbot:${appId}`; }
 export function identity(appId, kind, openid) {
   if (!['group', 'group-user', 'c2c-user'].includes(kind) || !validOpenid(openid)) throw new AdapterError('EVENT_INVALID');
   return `${accountId(appId)}:${kind}:${openid}`;
+}
+
+function alias(prefix, canonical) {
+  return prefix + createHash('sha256').update(canonical).digest('hex').slice(0, 32);
+}
+
+export function hostAccountId(config) {
+  const canonical = accountId(config.appId);
+  return config.hostIdAliases ? alias('qba-', canonical) : canonical;
+}
+
+export function hostGroupId(config, openid) {
+  const canonical = identity(config.appId, 'group', openid);
+  return config.hostIdAliases ? alias('qbg-', canonical) : canonical;
 }
 
 // Only administrator-owned configuration can associate a platform principal
