@@ -117,7 +117,7 @@ qqbot:<AppID>:c2c-user:<user_openid>
 | 群回复窗口 | `replyWindowSeconds` | 群事件被动回复的有效秒数 |
 | 私聊回复窗口 | `c2cReplyWindowSeconds` | C2C 事件被动回复的有效秒数 |
 | 请求超时 | `requestTimeoutMs` | 聊天按秒填写，文件和锅巴按毫秒保存 |
-| 图片上限 | `maxImageBytes` | 聊天按 MiB 填写，文件和锅巴按字节保存 |
+| 图片上限 | `maxImageBytes` | 本地单图上限，默认 200 MiB。聊天按 MiB 填写，文件和锅巴按字节保存。已有配置使用已保存的值 |
 | 媒体上限 | `maxMediaBytes` | 本地语音、视频和文件的大小上限，文件和锅巴按字节保存 |
 
 `receiveGroup` 是群消息总开关，`receiveC2C` 控制私聊接收，两者在锅巴或私有文件中设置。QQ 资料页的主动推送授权与群消息接收授权分别生效。Markdown 图片素材、主动发送和群管仍受各自的平台及群内权限约束。

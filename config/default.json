@@ -18,7 +18,7 @@
   "allowedC2COpenids": [],
   "replyWindowSeconds": 240,
   "c2cReplyWindowSeconds": 3600,
-  "maxImageBytes": 4194304,
+  "maxImageBytes": 209715200,
   "maxMediaBytes": 209715200,
   "requestTimeoutMs": 15000,
   "reconnectMinMs": 1000,

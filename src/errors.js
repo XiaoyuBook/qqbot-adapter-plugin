@@ -11,7 +11,7 @@ const messages = Object.freeze({
   PERMISSION_REQUIRED: '接口已接入，但当前机器人缺少平台权限或群内授权；请检查机器人管理员身份和群主授权。',
   MEDIA_INVALID: '媒体来源无效；支持 HTTPS URL、Buffer、base64:// 或本地普通文件，不允许读取适配器私密配置。',
   MEDIA_FORMAT: '媒体格式不支持；图片用常见图片格式，视频用 MP4，语音用 SILK、MP3、WAV 或 OGG。',
-  MEDIA_TOO_LARGE: '媒体超过大小限制，请缩小文件或调整本地大小上限，官方硬上限为 200MB。',
+  MEDIA_TOO_LARGE: '媒体超过适配器当前的大小上限，请缩小文件或检查本地配置。',
   MEDIA_VIDEO_TOOLS: '大视频需要 FFmpeg 和 FFprobe 才能压缩为可播放视频，请先安装这两个工具；本次未按文件发送。',
   MEDIA_VIDEO_FAILED: '无法在视频大小限制内完成压缩，请缩短视频或降低清晰度后重试；本次未按文件发送。',
   MEDIA_VIDEO_TIMEOUT: '视频压缩超时，请缩短视频或降低清晰度后重试；本次未按文件发送。',
