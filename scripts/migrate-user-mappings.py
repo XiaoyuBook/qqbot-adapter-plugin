@@ -69,7 +69,7 @@ def records(path, root, uid):
     return values, raw, info
 
 
-def stokens(path, root, owner, bindings):
+def read_profiles(path, root):
     if not path.exists():
         return {}, None, None
     info = ordinary(path, root)
@@ -86,13 +86,56 @@ def stokens(path, root, owner, bindings):
     for key, value in values.items():
         key = str(key)
         require(re.fullmatch(r'[0-9]{1,20}', key) is not None and isinstance(value, dict))
-        require(str(value.get('uid', '')) == key and str(value.get('stuid', '')) in bindings)
-        require(str(value.get('userId', owner)) == owner)
+        require(str(value.get('uid', '')) == key and key not in normalized)
         normalized[key] = value
     return normalized, raw, info
 
 
-def audit(root):
+def stokens(path, root, owner, bindings):
+    profiles, raw, info = read_profiles(path, root)
+    for value in profiles.values():
+        require(str(value.get('stuid', '')) in bindings)
+        require(str(value.get('userId', owner)) == owner)
+    return profiles, raw, info
+
+
+def profile_bindings(root, folder, principal, qq, games):
+    # A cleared database binding alone cannot identify an owner. Require both
+    # private archives to agree and corroborate them with shared pull history.
+    uid = games.get('gs', '')
+    if not re.fullmatch(r'[1-9][0-9]{0,19}', uid):
+        return None
+    signatures = []
+    for owner in (principal, qq):
+        profiles, _, _ = read_profiles(folder / (owner + '.yaml'), root)
+        if uid not in profiles:
+            return None
+        signature = {}
+        for role, value in profiles.items():
+            stuid = str(value.get('stuid', ''))
+            if (str(value.get('userId')) != owner or not re.fullmatch(r'[1-9][0-9]{0,19}', stuid)
+                    or not all(isinstance(value.get(k), str) and value[k].strip() for k in ('mid', 'stoken'))):
+                return None
+            signature[role] = (stuid, value['mid'])
+        signatures.append(signature)
+    if signatures[0] != signatures[1] or len(set(signatures[0].values())) != 1:
+        return None
+    area = root / 'data/gachaJson'
+    source = area / principal / uid
+    require(source.resolve() == source)
+    for file in source.glob('*.json'):
+        require(re.fullmatch(r'[0-9]{1,5}\.json', file.name))
+        old, _, _ = records(area / qq / uid / file.name, root, uid)
+        history, _, _ = records(file, root, uid)
+        def fingerprints(items):
+            return {(str(item['id']), item['time'], item['name']) for item in items
+                    if item.get('time') and item.get('name')}
+        if fingerprints(old) & fingerprints(history):
+            return frozenset([signatures[0][uid][0]])
+    return None
+
+
+def audit(root, *, new_only=False):
     root = Path(root).absolute()
     require(root.resolve() == root)
     account = root / 'plugins/qqbot-adapter-plugin/private/account.json'
@@ -102,11 +145,13 @@ def audit(root):
     app = document['config']['appId']
     require(isinstance(app, str) and re.fullmatch(r'[0-9]{1,32}', app) is not None)
     before = document['config'].get('userIdMappings', {})
-    require(isinstance(before, dict))
+    masters = document['config'].get('masterUserMappings', {})
+    require(isinstance(before, dict) and isinstance(masters, dict))
+    require(all(before.get(p, qq) == qq for p, qq in masters.items()))
     mappings = dict(before)
     pattern = re.compile(r'qqbot:([0-9]{1,32}):(group-user|c2c-user):([A-Za-z0-9_-]{1,128})')
     targets = {}
-    for principal, qq in mappings.items():
+    for principal, qq in {**mappings, **masters}.items():
         match = pattern.fullmatch(principal)
         require(match is not None and isinstance(qq, str) and re.fullmatch(r'[1-9][0-9]{4,11}', qq) is not None)
         key = (match[1], match[2], qq)
@@ -123,7 +168,9 @@ def audit(root):
             require(isinstance(games, dict))
             uids = {key: str(value.get('uid')) for key, value in games.items() if isinstance(value, dict) and value.get('uid')}
             rows.append((str(owner), frozenset(v.strip() for v in str(bindings or '').split(',') if v.strip()), uids))
-    legacy = [row for row in rows if re.fullmatch(r'[1-9][0-9]{4,11}', row[0]) and row[1]]
+    legacy = [row for row in rows if re.fullmatch(r'[1-9][0-9]{4,11}', row[0])]
+    folder = root / 'plugins/xiaoyao-cvs-plugin/data/yaml'
+    bindings_by_id = {row[0]: row[1] for row in rows}
     candidates = []
     report = dict(officialUsers=0, verifiedAssociations=0, mappingsAdded=0, unmatched=0, ambiguous=0, filesChanged=0, newRecordsAdded=0, oldRecordsRetained=0, credentialFilesUpdated=0)
     for row in rows:
@@ -131,11 +178,20 @@ def audit(root):
         if not match or match[1] != app:
             continue
         report['officialUsers'] += 1
-        matches = [old for old in legacy if row[1] and row[1] == old[1] and row[2] and row[2] == old[2]]
+        if row[0] in masters or (new_only and row[0] in before):
+            continue
+        matches = [old for old in legacy if row[1] == old[1] and row[2] and row[2] == old[2]]
         if len(matches) != 1:
             report['ambiguous' if len(matches) > 1 else 'unmatched'] += 1
             continue
-        candidates.append((row[0], matches[0][0], match[2]))
+        qq = matches[0][0]
+        if not row[1]:
+            bindings = profile_bindings(root, folder, row[0], qq, row[2])
+            if not bindings:
+                report['unmatched'] += 1
+                continue
+            bindings_by_id[row[0]] = bindings_by_id[qq] = bindings
+        candidates.append((row[0], qq, match[2]))
     selected = []
     for principal, qq, kind in candidates:
         if sum(other_qq == qq and other_kind == kind for _, other_qq, other_kind in candidates) != 1:
@@ -154,7 +210,7 @@ def audit(root):
     report['verifiedAssociations'] = len(selected)
     changes = {}
     credential_states = {}
-    bindings_by_id = {row[0]: row[1] for row in rows}
+    report['recordsEnriched'] = 0
     for principal, qq in selected:
         for area in ['gachaJson', 'srJson']:
             source = root / 'data' / area / principal
@@ -170,14 +226,19 @@ def audit(root):
                 key = str(target.relative_to(root))
                 if key not in changes:
                     original, data, info = records(target, root, relative.parts[0])
-                    changes[key] = dict(path=target, before=data, info=info, records=list(original), ids={str(item['id']) for item in original}, added=0)
+                    changes[key] = dict(path=target, before=data, info=info, records=list(original),
+                                        by_id={str(item['id']): item for item in original}, added=0, enriched=set())
                 entry = changes[key]
                 for item in incoming:
-                    if str(item['id']) not in entry['ids']:
+                    record_id = str(item['id'])
+                    previous = entry['by_id'].get(record_id)
+                    if previous is None:
                         entry['records'].append(item)
-                        entry['ids'].add(str(item['id']))
+                        entry['by_id'][record_id] = item
                         entry['added'] += 1
-        folder = root / 'plugins/xiaoyao-cvs-plugin/data/yaml'
+                    elif item.keys() - previous.keys():
+                        previous.update({k: v for k, v in item.items() if k not in previous})
+                        entry['enriched'].add(record_id)
         incoming_tokens, _, source_token_info = stokens(folder / (principal + '.yaml'), root, principal, bindings_by_id[principal])
         existing_tokens, token_bytes, token_info = stokens(folder / (qq + '.yaml'), root, qq, bindings_by_id[principal])
         target = folder / (qq + '.yaml')
@@ -206,8 +267,9 @@ def audit(root):
     report['credentialFilesUpdated'] = len(credential_changes)
     planned = []
     for key, entry in changes.items():
-        if not entry['added']:
+        if not entry['added'] and not entry['enriched']:
             continue
+        report['recordsEnriched'] += len(entry['enriched'])
         report['oldRecordsRetained'] += len(entry['records']) - entry['added']
         report['newRecordsAdded'] += entry['added']
         entry['records'].sort(key=lambda item: int(str(item['id'])), reverse=True)
@@ -219,8 +281,10 @@ def audit(root):
     return dict(root=root, account=account, account_info=account_info, raw=raw, document=document, before=before, mappings=mappings, changes=planned, report=report)
 
 
-def apply(root, rollback_directory):
-    plan = audit(root)
+def apply(root, rollback_directory, *, new_only=False):
+    plan = audit(root, new_only=new_only)
+    if new_only and not plan['report']['mappingsAdded']:
+        return plan['report']
     rollback_directory = Path(rollback_directory).absolute()
     require(rollback_directory.resolve() == rollback_directory and not rollback_directory.is_relative_to(plan['root']))
     rollback_directory.mkdir(mode=0o700)
@@ -311,14 +375,16 @@ if __name__ == '__main__':
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--rollback', action='store_true')
     parser.add_argument('--offline', action='store_true')
+    parser.add_argument('--new-only', action='store_true', help='Skip already associated identities and their files')
     args = parser.parse_args()
     try:
-        require(not (args.apply and args.rollback))
+        require(not (args.rollback and (args.apply or args.new_only)))
         if args.apply or args.rollback:
             require(args.offline and args.rollback_dir is not None)
-            report = (apply if args.apply else rollback)(args.root, args.rollback_dir)
+            report = (apply(args.root, args.rollback_dir, new_only=args.new_only) if args.apply
+                      else rollback(args.root, args.rollback_dir))
         else:
-            report = audit(args.root)['report']
+            report = audit(args.root, new_only=args.new_only)['report']
         print(json.dumps(report))
     except Exception:
         print(json.dumps(dict(error='USER_MAPPING_MIGRATION_FAILED')))
