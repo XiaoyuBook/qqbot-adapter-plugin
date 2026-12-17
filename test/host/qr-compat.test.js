@@ -104,7 +104,7 @@ const parseCookie = value => Object.fromEntries(value.split(';').filter(Boolean)
   return [pair.slice(0, separator).trim(), pair.slice(separator + 1)];
 }));
 
-async function finishQrSession({ failCookie = false, missingAccount = false, tokens = [{ name: 'stoken_v2', token: secret }] } = {}) {
+async function finishQrSession({ legacy = false, failCookie = false, missingAccount = false, tokens = [{ name: 'stoken_v2', token: secret }] } = {}) {
   const logs = [], timers = [], replies = [], exchanges = [];
   let count = 0;
   class User {
@@ -118,6 +118,7 @@ async function finishQrSession({ failCookie = false, missingAccount = false, tok
         assert.equal(data.token, secret);
         assert.equal(data.mid, mid);
         if (failCookie && data.dstTokenType === 4) return { retcode: -100, data: { detail: 'REJECTED' } };
+        if (legacy) return { retcode: 0, data: data.dstTokenType === 2 ? { ltoken: loginToken } : { cookie_token: cookieToken } };
         return { retcode: 0, data: { token: { token: data.dstTokenType === 2 ? loginToken : cookieToken } } };
       }
       throw new Error('Unexpected request');
@@ -134,10 +135,11 @@ async function finishQrSession({ failCookie = false, missingAccount = false, tok
 test('confirmed QR exchanges separate v2 credentials and logs only status', async () => {
   const { result, logs, exchanges } = await finishQrSession();
   assert.deepEqual(exchanges, [2, 4]);
+  assert.deepEqual(parseCookie((await finishQrSession({ legacy: true })).result.cookie), parseCookie(result.cookie));
   assert.deepEqual(parseCookie(result.stoken), { stoken: secret, stuid: accountId, mid, ltoken: loginToken });
   assert.deepEqual(parseCookie(result.cookie), {
     cookie_token_v2: cookieToken, account_mid_v2: mid, account_id_v2: accountId,
-    ltoken_v2: 'ltoken=' + loginToken, ltmid_v2: mid, ltuid_v2: accountId, account_id: accountId, ltuid: accountId
+    ltoken_v2: loginToken, ltmid_v2: mid, ltuid_v2: accountId, account_id: accountId, ltuid: accountId
   });
   assert.equal(logs.length, 2);
   for (const value of [secret, loginToken, cookieToken]) assert.equal(logs.join('\n').includes(value), false);
@@ -177,10 +179,91 @@ test('upstream QR accepts its first-token fallback and passes both credentials t
   ]);
 });
 
-test('the release preserves the upstream login entry, account model and constants byte for byte', async () => {
-  for (const file of ['apps/mhyTopUpLogin.js', 'model/user.js', 'model/mys/mysTool.js']) {
+test('the release preserves the upstream password path, account model and constants', async () => {
+  const login = Buffer.from(await source('xiaoyao', 'apps/mhyTopUpLogin.js'));
+  const patched = patchXiaoyaoQr('apps/mhyTopUpLogin.js', login).toString();
+  assert.equal(patched.replace(/if \(await bindStoken\(e, '1', .*?\) === false\) return false/, "await bindStoken(e, '1')"), login.toString());
+  for (const file of ['model/user.js', 'model/mys/mysTool.js']) {
     const original = Buffer.from(await source('xiaoyao', file));
     assert.deepEqual(patchXiaoyaoQr(file, original), original);
+  }
+});
+
+test('QR credentials survive role lookup, profile persistence and subsequent gacha authorization', async () => {
+  const { result } = await finishQrSession();
+  for (const owner of ['10001', 'qqbot:123456:group-user:member']) {
+    for (const scenario of ['ok', 'empty', 'rejected', 'partial', 'write-error']) {
+      const logs = [], replies = [], files = new Map();
+      const path = '/fake/plugins/xiaoyao-cvs-plugin/data/yaml/' + owner + '.yaml';
+      const before = JSON.stringify({ 109000002: { uid: '109000002' }, 109000001: { uid: '109000001', is_sign: false } });
+      files.set(path, before);
+      const fs = {
+        existsSync: p => files.has(p), readFileSync: p => files.get(p),
+        writeFileSync(p, data) { files.set(p, data); },
+        renameSync(p, dest) { if (scenario === 'write-error') throw Error(secret); files.set(dest, files.get(p)); files.delete(p); },
+        unlinkSync: p => files.delete(p)
+      };
+      let authorized = false, saved = false;
+      class User {
+        constructor(e) { this.e = e; }
+        async cookie() { this.e.uid = '109000001'; }
+        getDataList(name) { return [{ name }]; }
+        async getData(action, data) {
+          if (action === 'authKey') {
+            const profile = JSON.parse(files.get(path))[this.e.uid];
+            authorized = profile.stoken === secret && profile.mid === mid && profile.stuid === accountId;
+            return { data: { authkey: 'fake' } };
+          }
+          assert.equal(action, 'userGameInfo');
+          assert.equal(parseCookie(this.e.cookie).cookie_token_v2, cookieToken);
+          if (scenario === 'rejected' || (scenario === 'partial' && data.name === '原神')) return { retcode: -100, message: secret };
+          const list = scenario === 'empty' ? [] : [{ game_uid: data.name === '原神' ? '109000001' : '109000003' }];
+          return { retcode: 0, data: { list } };
+        }
+      }
+      const context = vm.createContext({ crypto, process: { cwd: () => '/fake' }, Bot: { logger: { warn: m => logs.push(m) } },
+        redis: { get: async () => null, set() {} } });
+      const deps = {
+        '../model/mys/utils.js': { default: { getCookieMap: value => new Map(Object.entries(parseCookie(value))) } },
+        '../components/index.js': { Cfg: {}, Data: {} }, moment: { default: {} }, '../components/Common.js': { default: {} },
+        '../components/Changelog.js': { isV3: true }, '../model/gsCfg.js': { default: { getfileYaml: () => ({}) } },
+        fs: { default: fs }, yaml: { default: JSON }, '../model/user.js': { default: User }
+      };
+      let pulled = false;
+      const gacha = new vm.SyntheticModule(['default'], function () {
+        this.setExport('default', class { async logUrl() { pulled = true; } });
+      }, { context });
+      await gacha.link(() => {}); await gacha.evaluate();
+      const business = new vm.SourceTextModule(patchXiaoyaoQr('apps/user.js', Buffer.from(await source('xiaoyao', 'apps/user.js'))).toString(), {
+        context, importModuleDynamically: async () => gacha
+      });
+      await business.link(key => new vm.SyntheticModule(Object.keys(deps[key]), function () {
+        for (const [k, v] of Object.entries(deps[key])) this.setExport(k, v);
+      }, { context }));
+      await business.evaluate();
+      const modules = await qrModules({ timers: [], logs, bindStoken: business.namespace.bindStoken,
+        hostBinding: class { async bing() { saved = true; } } });
+      const app = await modules.loadPatched('apps/mhyTopUpLogin.js');
+      const event = { user_id: owner, reply: async m => replies.push(m) };
+      await app.namespace.bindSkCK(event, result);
+      assert.equal(saved, ['ok', 'partial'].includes(scenario));
+      assert.equal(files.size, 1);
+      assert.doesNotMatch([...logs, ...replies].join(' '), /FAKE/);
+      if (scenario === 'partial') {
+        assert.match(replies.join(' '), /原神.*失败/);
+        assert.equal(JSON.parse(files.get(path))['109000003'].userId, owner);
+      } else if (saved) {
+        const profiles = JSON.parse(files.get(path));
+        assert.equal(profiles['109000001'].is_sign, false);
+        assert.equal(profiles['109000002'].uid, '109000002');
+        assert.equal(profiles['109000003'].userId, owner);
+        await business.namespace.gclog({ ...event, msg: '#更新抽卡记录', bot: { adapter: 'QQBot' } });
+        assert.ok(authorized && pulled);
+      } else {
+        assert.equal(files.get(path), before);
+        assert.match(replies.join(' '), /失败/);
+      }
+    }
   }
 });
 
